@@ -70,7 +70,7 @@ Dialog {
     function start() {
         if (!canStart || !jobs.saveStyle()) return
         const plan = []
-        if (recognize.checked) plan.push(["stt","ocr","hybrid"][method.currentIndex])
+        if (recognize.checked) plan.push(recognitionTask)
         if (translate.checked) plan.push("translate")
         if (voice.checked) plan.push("voice")
         if (render.checked) plan.push("export")
@@ -215,6 +215,18 @@ Dialog {
                     visible: recognize.checked && method.currentIndex > 0
                     ComboBox { Layout.fillWidth: true; model: flow.jobs.regions; currentIndex: flow.jobs.regionIndex; onActivated: flow.jobs.regionIndex = currentIndex }
                     ComboBox { Layout.fillWidth: true; model: flow.jobs.qualityNames; currentIndex: flow.jobs.qualityIndex; onActivated: flow.jobs.qualityIndex = currentIndex }
+                }
+                RowLayout {
+                    visible: recognize.checked && !flow.existing.length && flow.recognitionTask !== "ocr"
+                    Label { text: "Model STT" }
+                    ComboBox {
+                        objectName: "stepRecognizer"
+                        Accessible.name: "Model nhận dạng giọng nói"
+                        Layout.fillWidth: true
+                        model: flow.jobs.recognizerNames
+                        currentIndex: flow.jobs.recognizerIndex
+                        onActivated: index => flow.jobs.recognizerIndex = index
+                    }
                 }
                 CheckBox {
                     visible: !flow.existing.length && method.currentIndex > 0

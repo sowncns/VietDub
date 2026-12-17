@@ -389,6 +389,15 @@ with TemporaryDirectory() as root:
             QTest.qWait(60)
             assert jobs.property("visible") and jobs.property("task") == task
             jobs.close()
+        categories = jobs.property("groups").toVariant()
+        keys = [key for group in categories for key in group["items"] + group.get("advanced", [])]
+        assert sorted(keys) == sorted(jobs.property("tasks").toVariant())
+        menu = window.findChild(QObject, "jobMenu")
+        jobs.showTask("ocr")
+        assert menu.property("count") == 3
+        jobs.showTask("region")
+        assert menu.property("count") == 6 and menu.property("currentIndex") >= 0
+        jobs.close()
         print("Library and inspector actions OK")
         QTest.qWait(250)
         store.calls = []
@@ -404,8 +413,20 @@ with TemporaryDirectory() as root:
         method.setProperty("currentIndex", 1)
         QTest.qWait(120)
         window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-ocr-dialog.png"))
+        recognizer = window.findChild(QObject, "stepRecognizer")
+        manual_model = window.findChild(QObject, "jobRecognizer")
+        assert not recognizer.isVisible()
+        method.setProperty("currentIndex", 2)
+        assert recognizer.isVisible() and recognizer.property("count") == 5
+        previous_model = manual_model.property("currentIndex")
+        recognizer.activated.emit(2)
+        assert manual_model.property("currentText") == "Whisper Small"
         method.setProperty("currentIndex", 0)
+        assert recognizer.isVisible()
         pipeline.start()
+        assert store.calls[-1][1]["asr"] == "small"
+        manual_model.setProperty("currentIndex", previous_model)
+        assert recognizer.property("currentIndex") == previous_model
         for task, result in [
             ("stt", dict(cues=[dict(start=0,end=1,text="Hello")])),
             ("translate", dict(cues=[dict(start=0,end=1,text="Xin chào")])),

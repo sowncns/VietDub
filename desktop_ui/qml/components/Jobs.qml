@@ -18,7 +18,18 @@ Dialog {
     focus: true
     closePolicy: Popup.NoAutoClose
     readonly property var tasks: ["import","ocr","stt","translate","voice","srt","export","hybrid","region","original","shorten","context","summary","hooks","recap","review","preview","frame","audio","mixdown","split","join","mux","draft","speakers","clone"]
-    readonly property var names: ["Nhập SRT","Quét chữ OCR","Nhận dạng giọng nói","Dịch phụ đề","Tạo giọng đọc","Xuất SRT","Xuất video","So sánh OCR + STT","Tìm vùng phụ đề","Xuất SRT gốc","Rút gọn phụ đề","Phân tích ngữ cảnh","Tóm tắt video","Gợi ý mở đầu","Kịch bản recap","Đánh giá kết quả","Xem thử 5 giây","Xuất khung hình","Tách âm gốc","Xuất bản phối","Xuất từng đoạn","Nối video","Thay âm thanh","Bản nháp CapCut","Phân vai thoại","Thêm giọng mẫu"]
+    readonly property var names: ["Nhập SRT","Quét chữ OCR","Giọng nói (STT)","Dịch phụ đề","Tạo giọng đọc","Xuất SRT","Xuất video","OCR + STT","Tìm vùng phụ đề","Xuất SRT gốc","Rút gọn phụ đề","Phân tích ngữ cảnh","Tóm tắt video","Gợi ý mở đầu","Kịch bản recap","Đánh giá kết quả","Xem thử 5 giây","Xuất khung hình","Tách âm gốc","Xuất bản phối","Xuất từng đoạn","Nối video","Thay âm thanh","Bản nháp CapCut","Phân vai thoại","Thêm giọng mẫu"]
+    readonly property var groups: [
+        {name:"Tư liệu", items:["import","frame","audio","mux","join","split"]},
+        {name:"Nhận dạng", items:["ocr","stt","hybrid"], advanced:["region","speakers","review"]},
+        {name:"Dịch và nội dung", items:["translate","shorten","context","summary","hooks","recap"]},
+        {name:"Giọng đọc", items:["voice","clone","mixdown","preview"]},
+        {name:"Xuất tệp", items:["export","original","srt","draft"]}
+    ]
+    readonly property int groupIndex: groups.findIndex(g=>g.items.includes(task) || g.advanced?.includes(task))
+    readonly property var group: groups[groupIndex]
+    property bool expanded: false
+    readonly property var menuItems: (group?.items || []).concat(expanded ? group?.advanced || [] : [])
     readonly property var settingsRows: [
         [],
         [["Ngôn ngữ gốc", sourceBox.currentText], ["Vùng OCR", regionBox.currentText], ["Chế độ OCR", qualityBox.currentText], ["Nhận dạng giọng nói", recognizer.currentText]],
@@ -29,6 +40,8 @@ Dialog {
     ]
     readonly property var qualityNames: ["Nhanh", "Cân bằng", "Tiêu chuẩn", "Thích ứng"]
     property alias filterLogo: logoBox.checked
+    property alias recognizerNames: recognizer.model
+    property alias recognizerIndex: recognizer.currentIndex
     property alias qualityIndex: qualityBox.currentIndex
     property alias regionIndex: regionBox.currentIndex
     property alias regions: regionBox.model
@@ -145,6 +158,8 @@ Dialog {
         property alias dst: targetBox.currentIndex
         property alias resolution: resolutionBox.currentIndex
         property alias filterLogo: logoBox.checked
+        property alias ocrWithSpeech: useSpeech.checked
+        property alias sttModel: recognizer.currentIndex
         property alias quality: qualityBox.currentIndex
         property alias region: regionBox.currentIndex
         property alias speed: speedBox.value
@@ -153,7 +168,10 @@ Dialog {
     function showTask(key) {
         host.playerView.pause()
         sample.stop()
+        const oldGroup = groupIndex
         task = key
+        if (oldGroup !== groupIndex || !visible) expanded = false
+        if (group?.advanced?.includes(key)) expanded = true
         if (media) {
             mix.checked = !!host.workspace.voicePath
             original.value = mix.checked ? flow.sourceVolume : 1
@@ -165,13 +183,16 @@ Dialog {
         message = response.report ? "Đã lưu trong dự án" : ""
         open()
     }
+    readonly property bool combinedScan: !flow.active && task === "ocr" && useSpeech.checked
     function run(file) {
         if (task === "translate" && !saveStyle()) {
             if (flow.active) flow.finish("Không lưu được yêu cầu văn phong.")
             return
         }
         running = true
-        logLine("Bắt đầu · " + names[tasks.indexOf(task)])
+        const requestTask = combinedScan ? "hybrid" : task
+        const modelLabel = ["stt","hybrid"].includes(requestTask) ? " · " + recognizer.currentText : ""
+        logLine("Bắt đầu · " + names[tasks.indexOf(requestTask)] + modelLabel)
         response = {}
         message = "Đang xử lý…"
         const useMemory = task === "translate" && selectedProvider > 0 && host.memory.translationEnabled
@@ -179,7 +200,7 @@ Dialog {
             + (styleText.trim() ? " · " + Qt.md5(styleText.trim()) : "")
         const prefix = codes[sourceBox.currentIndex] + " → " + codes[targetBox.currentIndex+1] + styleId + ":"
         const pairs = []
-        const ocr = task === "ocr" && host.memory.ocrEnabled
+        const ocr = requestTask === "ocr" && host.memory.ocrEnabled
         const lookup = ocr ? "OCR " + codes[sourceBox.currentIndex] + ":" : prefix
         if (useMemory || ocr) {
             const saved = host.store.readMemory()
@@ -187,7 +208,7 @@ Dialog {
                 if (key.startsWith(lookup)) pairs.push([key.slice(lookup.length),saved[key]])
             }
         }
-        host.store.run(task,{runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
+        host.store.run(requestTask,{runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
             filterLogo:logoBox.checked,
             ocrQuality:["fast","balanced","standard","adaptive"][qualityBox.currentIndex],
             rescan:!flow.active && rescanBox.checked,
@@ -260,7 +281,7 @@ Dialog {
                 const begin = Math.max(0,Math.round(c.start*1000))
                 const finish = Math.min(host.playerView.duration,Math.round(c.end*1000))
                 if (finish<=begin || !c.text) continue
-                rows.push({kind:0,begin:begin,finish:finish,caption:c.text,sourceType:task,memoryKey:task === "ocr" ? c.memoryKey : "",original:c.original||"",asset:"",px:0.1,py:0.75,pw:0.8,ph:0.18,
+                rows.push({kind:0,begin:begin,finish:finish,caption:c.text,sourceType:response._task || task,memoryKey:c.memoryKey || "",original:c.original||"",asset:"",px:0.1,py:0.75,pw:0.8,ph:0.18,
                     strength:100,tint:"#ffffff",size:5,shown:true,speaker:c.speaker||""})
             }
         }
@@ -344,20 +365,61 @@ Dialog {
         ColumnLayout {
             Layout.preferredWidth: 190
             Layout.fillHeight: true
+            ComboBox {
+                objectName: "jobCategory"
+                Layout.fillWidth: true
+                Accessible.name: "Nhóm công cụ"
+                enabled: !jobs.running
+                model: jobs.groups.map(g=>g.name)
+                currentIndex: jobs.groupIndex
+                onActivated: index => {
+                    if (index !== jobs.groupIndex) jobs.showTask(jobs.groups[index].items[0])
+                }
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             ListView {
+                id: jobList
+                objectName: "jobMenu"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                spacing: 3
-                model: jobs.names
-                currentIndex: jobs.tasks.indexOf(jobs.task)
+                spacing: 4
+                model: jobs.menuItems
+                currentIndex: jobs.menuItems.indexOf(jobs.task)
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Button {
-                    width: ListView.view.width-10
-                    text: modelData
+                    id: option
+                    required property string modelData
+                    objectName: "job_" + modelData
+                    width: jobList.width - 8
+                    height: 38
                     enabled: !jobs.running
-                    highlighted: jobs.tasks[index]===jobs.task
-                    onClicked: jobs.showTask(jobs.tasks[index])
+                    highlighted: jobs.task === modelData
+                    text: jobs.names[jobs.tasks.indexOf(modelData)]
+                    onClicked: jobs.showTask(modelData)
+                    background: Rectangle {
+                        radius: 6
+                        color: option.highlighted ? Theme.accentSoft : option.hovered ? Theme.border : Theme.panelRaised
+                        Rectangle { visible: option.highlighted; width: 3; height: 22; anchors.verticalCenter: parent.verticalCenter; radius: 2; color: Theme.accent }
+                    }
+                    contentItem: Label {
+                        leftPadding: 8
+                        verticalAlignment: Text.AlignVCenter
+                        color: Theme.text
+                        font.bold: option.highlighted
+                        text: option.text
+                        elide: Text.ElideRight
+                    }
+                }
+                footer: Button {
+                    objectName: "jobAdvanced"
+                    width: jobList.width - 8
+                    visible: !!jobs.group?.advanced
+                    height: visible ? 36 : 0
+                    enabled: !jobs.running
+                    flat: true
+                    text: jobs.expanded ? "▴  Thu gọn" : "▾  Nâng cao"
+                    onClicked: jobs.expanded = !jobs.expanded
                 }
             }
             Button { Layout.fillWidth: true; enabled: !jobs.running; text: "Nhật ký xử lý"; onClicked: jobs.host.openLog() }
@@ -402,8 +464,22 @@ Dialog {
                 CheckBox { id: logoBox; visible: regionBox.visible; checked: true; text: "Lọc logo kênh cố định và di động" }
                 ComboBox { id: regionBox; Layout.fillWidth: true; visible: jobs.task==="ocr" || jobs.task==="hybrid"; model: ["Phía dưới","Phía trên","Toàn khung hình"] }
                 RowLayout {
-                    visible: ["stt","hybrid"].includes(jobs.task)
-                    ComboBox { id: recognizer; Layout.fillWidth: true; model: ["SenseVoice","Whisper Base","Whisper Small","Whisper Medium","Whisper Large v3 Turbo"] }
+                    visible: ["ocr","stt","hybrid"].includes(jobs.task)
+                    CheckBox {
+                        id: useSpeech
+                        objectName: "ocrWithSpeech"
+                        visible: jobs.task === "ocr"
+                        text: "Kết hợp STT"
+                    }
+                    Label { text: "Model STT" }
+                    ComboBox {
+                        id: recognizer
+                        objectName: "jobRecognizer"
+                        Accessible.name: "Model STT"
+                        Layout.fillWidth: true
+                        model: ["SenseVoice","Whisper Base","Whisper Small","Whisper Medium","Whisper Large v3 Turbo"]
+                        onActivated: if (jobs.task === "ocr") useSpeech.checked = true
+                    }
                     CheckBox { id: diarize; visible: jobs.task==="stt"; text: "Phân vai · Nemotron" }
                 }
                 ComboBox {
@@ -573,7 +649,7 @@ Dialog {
                 Button {
                     visible: !jobs.running
                     enabled: (!provider.visible || jobs.keyReady) && (jobs.task!=="clone" || (!!voiceLabel.text.trim() && !!transcript.text.trim()))
-                    text: jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
+                    text: jobs.combinedScan ? "Quét OCR + STT" : jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
                     highlighted: true
                     onClicked: {
                         jobs.stopping=false

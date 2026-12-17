@@ -11,12 +11,16 @@ Rectangle {
     readonly property int tool: controls.tool
     readonly property var jobs: controls.jobs
     readonly property var player: controls.playerView
-    readonly property var actions: [
-        ["import", "frame", "audio", "mux", "join", "split", "draft"],
-        ["ocr", "stt", "hybrid", "region", "speakers", "review"],
-        ["translate", "shorten", "profiles", "context", "summary", "hooks", "recap", "srt", "original"],
-        ["voice", "clone", "speakers", "mixdown", "preview"]
-    ]
+    property bool expanded: false
+    readonly property var group: jobs.groups[tool]
+    readonly property var actions: {
+        if (!group) return []
+        const items = group.items.slice()
+        if (tool === 0) items.push("draft")
+        if (tool === 2) { items.splice(2,0,"profiles"); items.push("srt","original") }
+        if (tool === 3) items.splice(2,0,"speakers")
+        return expanded ? items.concat(group.advanced || []) : items
+    }
     readonly property var marks: ({
         importFile: "M12 2V15 M7 10L12 15L17 10 M3 14V21H21V14",
         exportFile: "M12 16V3 M7 8L12 3L17 8 M3 14V21H21V14",
@@ -69,7 +73,7 @@ Rectangle {
             ScrollBar.vertical.policy: contentHeight > height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
             Connections {
                 target: pane
-                function onToolChanged() { scroll.contentItem.contentY = 0 }
+                function onToolChanged() { pane.expanded = false; scroll.contentItem.contentY = 0 }
             }
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -79,7 +83,7 @@ Rectangle {
                 width: parent.width
                 spacing: 4
                 Repeater {
-                    model: pane.propertiesMode ? [] : (pane.actions[pane.tool] || [])
+                    model: pane.propertiesMode ? [] : pane.actions
                     delegate: AbstractButton {
                         id: action
                         required property string modelData
@@ -107,6 +111,14 @@ Rectangle {
                             Label { Layout.rightMargin: 9; text: "›"; font.pixelSize: 18; color: Theme.muted }
                         }
                     }
+                }
+                Button {
+                    objectName: "toolAdvanced"
+                    visible: !pane.propertiesMode && !!pane.group?.advanced
+                    width: parent.width - 10
+                    flat: true
+                    text: pane.expanded ? "▴  Thu gọn" : "▾  Nâng cao"
+                    onClicked: pane.expanded = !pane.expanded
                 }
                 Repeater {
                     model: pane.propertiesMode ? pane.details : []
@@ -144,7 +156,7 @@ Rectangle {
             visible: !pane.propertiesMode || pane.tool > 0
             enabled: !!pane.controls.project && !pane.jobs.running
             text: pane.propertiesMode ? "Chỉnh cấu hình" : "Xử lý và hàng đợi"
-            onClicked: pane.jobs.showTask(pane.propertiesMode ? pane.actions[pane.tool][0] : "export")
+            onClicked: pane.jobs.showTask(pane.propertiesMode ? pane.actions[0] : "export")
         }
     }
 }

@@ -63,3 +63,5 @@ feedback/*
 
 # Downloaded RapidOCR weights
 /rapidocr/models/
+.env
+/.env
