@@ -30,6 +30,8 @@ def _is_dir_writable(path: str) -> bool:
 
 
 def workspace_root() -> str:
+    if os.getenv("VIETDUB_WORKSPACE"):
+        return os.environ["VIETDUB_WORKSPACE"]
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
         if _is_dir_writable(exe_dir):

@@ -11,8 +11,8 @@ Dialog {
     objectName: "studioJobs"
     required property var host
     anchors.centerIn: parent
-    width: Math.min(850,host.width-70)
-    height: Math.min(600,host.height-60)
+    width: Math.min(1180,host.width-36)
+    height: Math.min(860,host.height-36)
     title: "Xử lý và hàng đợi"
     modal: true
     focus: true
@@ -135,6 +135,8 @@ Dialog {
     }
     property string task: "export"
     property bool running: false
+    property int exportPercent: -1
+    readonly property bool exporting: running && task === "export" && !checking
     property string message: ""
     property var response: ({})
     property var queue: []
@@ -160,6 +162,7 @@ Dialog {
         property alias filterLogo: logoBox.checked
         property alias ocrWithSpeech: useSpeech.checked
         property alias sttModel: recognizer.currentIndex
+        property alias smartOCR: smartBox.checked
         property alias quality: qualityBox.currentIndex
         property alias region: regionBox.currentIndex
         property alias speed: speedBox.value
@@ -190,6 +193,7 @@ Dialog {
             return
         }
         running = true
+        exportPercent = -1
         const requestTask = combinedScan ? "hybrid" : task
         const modelLabel = ["stt","hybrid"].includes(requestTask) ? " · " + recognizer.currentText : ""
         logLine("Bắt đầu · " + names[tasks.indexOf(requestTask)] + modelLabel)
@@ -209,9 +213,9 @@ Dialog {
             }
         }
         host.store.run(requestTask,{runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
-            filterLogo:logoBox.checked,
+            filterLogo:logoBox.checked,smartOCR:smartBox.checked,
             ocrQuality:["fast","balanced","standard","adaptive"][qualityBox.currentIndex],
-            rescan:!flow.active && rescanBox.checked,
+            rescan:!flow.active && (task === "stt" ? rescanSpeech.checked : rescanBox.checked),
             region:["bottom","top","full"][regionBox.currentIndex],ai:selectedProvider!==0,
             provider:jobs.analysis || task==="translate" ? jobs.providerId : "",
             key:jobs.analysis || task==="translate" ? sessionKey.trim() : "",model:chosenModel,base:preset ? "" : customUrl.trim(),style:task==="translate" ? styleText.trim() : "",
@@ -227,9 +231,11 @@ Dialog {
             height:[0,720,1080,1440,2160][resolutionBox.currentIndex],
             voice:(flow.active ? flow.includeVoice : mix.checked) && !file ? (host.workspace.voicePath || "") : ""}, file || "")
     }
+    property var currentExport: null
     function next() {
         if (!queue.length || stopping) { running=false; return }
         const item = queue[0]
+        currentExport = item
         queue = queue.slice(1)
         run(item.file)
     }
@@ -311,6 +317,13 @@ Dialog {
         function onProgress(message) {
             if (!jobs.running) return
             jobs.message = message
+            const match = jobs.exporting && /^Xuất video · ([0-9]+)%/.exec(message)
+            if (match) {
+                const percent = Number(match[1])
+                const previous = jobs.exportPercent
+                jobs.exportPercent = percent
+                if (Math.floor(previous / 5) === Math.floor(percent / 5)) return
+            }
             jobs.logLine(message)
         }
         function onCompleted(data) {
@@ -328,6 +341,15 @@ Dialog {
             if (jobs.task==="clone" && data.message) jobs.host.store.refreshVoices()
             jobs.message = data.error || data.message || data.path || (data.region ? "Đã tìm thấy vùng chữ" : data.report ? "" : data.cues?.length + " câu")
             jobs.logLine((data.error ? "Lỗi · " : "Xong · ") + jobs.message)
+            if (data.licenseRequired) {
+                if (jobs.currentExport) jobs.queue = [jobs.currentExport].concat(jobs.queue)
+                jobs.currentExport = null
+                jobs.running = false
+                if (flow.active) flow.complete(data)
+                jobs.host.license.prompt(data.error)
+                return
+            }
+            jobs.currentExport = null
             if (flow.active) {
                 flow.complete(data)
                 return
@@ -432,8 +454,9 @@ Dialog {
             Label { text: jobs.names[jobs.tasks.indexOf(jobs.task)]; font.pixelSize: 18; font.bold: true }
             ScrollView {
                 id: options
+                visible: !jobs.exporting
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(fields.implicitHeight, jobs.height-(jobs.running && !jobs.checking ? 315 : 225))
+                Layout.preferredHeight: Math.min(fields.implicitHeight, Math.max(90, jobs.height-(jobs.running && !jobs.checking ? 430 : 225)))
                 contentWidth: availableWidth
                 clip: true
                 ColumnLayout {
@@ -461,7 +484,20 @@ Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                 }
-                CheckBox { id: logoBox; visible: regionBox.visible; checked: true; text: "Lọc logo kênh cố định và di động" }
+                RowLayout {
+                    visible: regionBox.visible
+                    CheckBox { id: logoBox; checked: true; text: "Lọc logo kênh cố định và di động" }
+                    CheckBox {
+                        id: smartBox
+                        objectName: "smartOCR"
+                        visible: qualityBox.currentIndex === 1 || qualityBox.currentIndex === 2
+                        checked: true
+                        text: "OCR thông minh"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Kiểm tra nhanh khi chữ lặp lại. Quét đủ độ phân giải nếu kết quả khác."
+                    }
+                }
+                CheckBox { id: rescanSpeech; visible: jobs.task === "stt"; text: "Nhận dạng lại từ đầu" }
                 ComboBox { id: regionBox; Layout.fillWidth: true; visible: jobs.task==="ocr" || jobs.task==="hybrid"; model: ["Phía dưới","Phía trên","Toàn khung hình"] }
                 RowLayout {
                     visible: ["ocr","stt","hybrid"].includes(jobs.task)
@@ -600,9 +636,18 @@ Dialog {
                 }
                 ScrollBar.vertical: ScrollBar {}
             }
-            Label { Layout.fillWidth: true; text: jobs.message; color: jobs.response.error ? "#ff9999" : Theme.text; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
-            ProgressBar { Layout.fillWidth: true; visible: jobs.running; indeterminate: jobs.running }
+            Label { Layout.fillWidth: true; text: jobs.message; font.pixelSize: jobs.exporting ? 17 : 14; font.bold: jobs.exporting; color: jobs.response.error ? "#ff9999" : Theme.text; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
+            ProgressBar {
+                Layout.fillWidth: true
+                Layout.preferredHeight: jobs.exporting ? 14 : 7
+                visible: jobs.running
+                indeterminate: !jobs.exporting || jobs.exportPercent < 0
+                from: 0
+                to: 100
+                value: Math.max(0, jobs.exportPercent)
+            }
             RowLayout {
+                Layout.fillHeight: false
                 Button {
                     visible: jobs.running
                     text: "Hủy tác vụ"

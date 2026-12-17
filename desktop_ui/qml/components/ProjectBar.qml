@@ -13,6 +13,14 @@ Rectangle {
         anchors.leftMargin: 16
         anchors.rightMargin: 12
         spacing: bar.width < 1380 ? 4 : 8
+        Button {
+            implicitWidth: 54
+            flat: true
+            text: bar.controls.license.active ? "PRO" : "Key"
+            onClicked: bar.controls.license.show()
+            ToolTip.visible: hovered
+            ToolTip.text: "Giấy phép và cập nhật"
+        }
         Button { implicitWidth: 72; text: "‹ Dự án"; flat: true; onClicked: bar.controls.home = true }
         Rectangle { implicitWidth: 1; implicitHeight: 22; color: Theme.border }
         ToolRail { controls: bar.controls }

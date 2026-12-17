@@ -22,7 +22,7 @@ def check():
                   px=.1,py=.5,pw=.7,ph=.15,shown=True,strength=75,tint="#ffffff",
                   size=4,follow=True,pixelate=True,backdrop=True) for k in (0,1,2,4)]
         job = dict(video=str(video),clips=[dict(start=300,end=6400)],options=opts,layers=layers)
-        with patch.object(worker,"ROOT",root):
+        with patch.object(worker,"ROOT",root), patch("services.studio_license.handle",return_value={"active":True}):
             from unittest.mock import Mock
             import sys
             import wave

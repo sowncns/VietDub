@@ -22,7 +22,9 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS QmlPrivate)
 
 qt_standard_project_setup(REQUIRES 6.5)
 qt_add_executable(capcap_ui main.cpp projects.cpp projects.h)
-target_compile_definitions(capcap_ui PRIVATE STUDIO_VERSION="${PROJECT_VERSION}")
+set(VIETDUB_VERSION "${PROJECT_VERSION}" CACHE STRING "Studio release version")
+set_target_properties(capcap_ui PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE INSTALL_RPATH "$ORIGIN")
+target_compile_definitions(capcap_ui PRIVATE STUDIO_VERSION="${VIETDUB_VERSION}")
 target_compile_definitions(capcap_ui PRIVATE MEDIA_BIN="${CMAKE_CURRENT_SOURCE_DIR}/../bin/ffmpeg/")
 set(ui_files
         qml/Main.qml
@@ -39,6 +41,7 @@ set(ui_files
         qml/components/LayerPanel.qml
         qml/components/LayerCanvas.qml
         qml/components/ContextEditor.qml
+        qml/components/LicenseDialog.qml
         qml/components/Jobs.qml
         qml/components/Resources.qml
         qml/components/ApiFields.qml

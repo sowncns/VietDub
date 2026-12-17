@@ -14,6 +14,7 @@ Rectangle {
         anchors.margins: 10
         spacing: 4
         RowLayout {
+            Layout.fillHeight: false
             Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 4; color: box.jobs.running ? Theme.success : Theme.muted }
             Label { text: "Nhật ký xử lý"; font.bold: true; Layout.fillWidth: true }
             Button { flat: true; text: "Sao chép"; enabled: !!output.length; onClicked: { output.selectAll(); output.copy(); output.deselect() } }
@@ -35,6 +36,8 @@ Rectangle {
                 wrapMode: TextEdit.Wrap
                 color: "#b7d4ed"
                 font.family: "Consolas"
+                font.pixelSize: 15
+                padding: 12
                 background: null
                 onTextChanged: cursorPosition = length
             }

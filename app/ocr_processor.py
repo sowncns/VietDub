@@ -1103,14 +1103,57 @@ class _AdaptiveOCR:
         return texts, scores
 
 
-def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None):
+def _stable_subtitle_boxes(previous, current, regions):
+    """Check the text itself, ignoring movement of the surrounding scenery."""
+    if current.shape != previous.shape:
+        return False
+    height, width = current.shape
+    for _, cx, cy, w, h in regions:
+        left, right = max(0, int((cx-w/2)*width)), min(width, math.ceil((cx+w/2)*width))
+        top, bottom = max(0, int((cy-h/2)*height)), min(height, math.ceil((cy+h/2)*height))
+        old = previous[top:bottom,left:right]
+        new = current[top:bottom,left:right]
+        if not old.size:
+            return False
+        # Compare high contrast strokes in both directions. Test local clusters
+        # so a changed character in a long sentence still triggers detection.
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT,(7,7))
+        delta = cv2.absdiff(old,new)
+        if np.mean(delta) > 28:
+            return False
+        for image in (old,new):
+            strokes = cv2.morphologyEx(image,cv2.MORPH_TOPHAT,kernel)
+            changes = ((delta > 64) & (strokes > 115)).astype(np.uint8)
+            if cv2.boxFilter(changes,cv2.CV_16U,(12,12),normalize=False).max() >= 12:
+                return False
+    return True
+
+
+def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None, smart=False):
     """Bound lookahead and deliver all frames, including skips, in source order."""
     if workers == 1:
         adaptive = (_AdaptiveOCR(engine, profiling, language)
                     if detector_size == DETECTOR_SIZES["adaptive"] and ocr_quality(quality) == "adaptive"
                     else None)
+        anchor = None
         for timestamp, kind, crop in samples:
             result = None
+            if kind in ("blank","empty_repeat"):
+                anchor = None
+            if crop is not None and anchor is not None:
+                when, reference, lines = anchor
+                if 0 < timestamp-when < 2 and _stable_subtitle_boxes(
+                        reference, cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), lines.regions):
+                    # A quick pass over the entire crop catches additional lines.
+                    # Reuse only on exact agreement. Keep the new box positions.
+                    check, scores = ocr_frame(engine,crop,profiling=profiling,
+                        detector_size=DETECTOR_SIZES["fast"],language=language,return_scores=True)
+                    if (check == lines and len(getattr(check,"regions",())) == len(lines)
+                            and len(scores) == len(lines) and all((v or 0) >= .90 for v in scores)):
+                        profiling["verified_repeats"] = profiling.get("verified_repeats",0)+1
+                        yield timestamp,kind,(check,scores)
+                        continue
+                anchor = None
             if adaptive and kind in ("blank", "empty_repeat"):
                 adaptive.anchor = None
                 adaptive.empty_reference = None
@@ -1119,6 +1162,12 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
             elif crop is not None:
                 result = ocr_frame(engine, crop, profiling=profiling, detector_size=detector_size,
                                    language=language, return_scores=True)
+                if smart and detector_size in (DETECTOR_SIZES["standard"], DETECTOR_SIZES["balanced"]):
+                    lines, scores = result
+                    regions = getattr(lines,"regions",None)
+                    if (regions and len(regions)==len(lines)==len(scores)
+                            and all(score is not None and score >= .9 for score in scores)):
+                        anchor = timestamp, cv2.cvtColor(crop,cv2.COLOR_BGR2GRAY), lines
             yield timestamp, kind, result
         if adaptive:
             print(f"[OCR] Adaptive: tracked={adaptive.hits}, retries={adaptive.retries}, saved={adaptive.saved_retries}")
@@ -1465,16 +1514,14 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                     yield timestamp, "ocr", cropped
 
         for timestamp, kind, result in _ordered_ocr_frames(
-            samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality
+            samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
+            smart=kwargs.get("smart_ocr",False)
         ):
             if kwargs.get("is_canceled") and kwargs["is_canceled"]():
                 raise InterruptedError("canceled")
             sampled_count += 1
             if kind == "ocr":
                 texts, frame_scores = result
-                regions = getattr(texts, "regions", None)
-                if regions and kwargs.get("on_regions"):
-                    kwargs["on_regions"](timestamp, regions)
                 ocr_count += 1
             else:
                 skip_count += 1
@@ -1487,6 +1534,9 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 else:
                     texts, frame_scores = [], []
 
+            regions = getattr(texts, "regions", None)
+            if regions and kwargs.get("on_regions"):
+                kwargs["on_regions"](timestamp, regions)
             last_frame_texts = texts
             last_frame_scores = frame_scores
 
@@ -1590,6 +1640,8 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
         seg.pop("_frame_count", None)
         seg.pop("_avg_score", None)
     profiling["temporal"] += time.perf_counter() - final_temporal_started
+    if profiling.get("verified_repeats"):
+        print(f"[OCR] Verified repeats: {profiling['verified_repeats']}")
     print(f"[OCR] Extracted {len(merged)} subtitle segments from {total_steps} frames (OCR: {ocr_count}, skip: {skip_count})")
     inference_samples = profiling["ocr_inference_samples"]
     inference_avg_ms = (sum(inference_samples) / len(inference_samples) * 1000.0) if inference_samples else 0.0

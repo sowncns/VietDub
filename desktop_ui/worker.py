@@ -1,16 +1,21 @@
 """Studio jobs run outside the Qt process. One JSON request per process."""
 import json
+import hashlib
+import time
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 import uuid
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-ROOT = Path(__file__).resolve().parents[1]
+CODE = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("VIETDUB_WORKSPACE", CODE))
 BIN = ROOT / "bin/ffmpeg"
-sys.path[:0] = [str(ROOT/"app"),str(ROOT),str(ROOT/"ui")]
+sys.path[:0] = [str(CODE/"app"),str(CODE),str(ROOT/"ui"),str(ROOT)]
 os.environ["PATH"] = str(BIN)+os.pathsep+os.environ["PATH"]
 import shutil
 
@@ -71,7 +76,7 @@ def assign_speakers(cues, turns):
 
 
 def progress(*args):
-    print("STUDIO", *args, flush=True)
+    print("STUDIO " + " ".join(map(str,args)), flush=True)
 
 
 def analyze(task, cues, job, work):
@@ -128,6 +133,28 @@ def subtitle_rows(job):
     active = 1 if job["task"] in ("translate","original") and 1 in ids else max(
         (i for i in ids if not hidden.get(str(i))),default=-1)
     return sorted((r for r in rows if track_id(r)==active),key=lambda r:r["begin"])
+
+
+def run_encoder(args, work, seconds):
+    if seconds <= 0:
+        return subprocess.run(args, cwd=work, stderr=subprocess.PIPE)
+    command = [args[0], "-progress", "pipe:1", "-nostats", *args[1:]]
+    last = 0
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        command, cwd=work, stdout=subprocess.PIPE, stderr=errors
+    ) as proc:
+        for line in proc.stdout:
+            key, _, value = line.strip().partition(b"=")
+            if key != b"out_time_us" or not value.isdigit():
+                continue
+            elapsed = int(value) / 1_000_000
+            percent = min(99, int(100 * elapsed / seconds))
+            if percent > last:
+                last = percent
+                progress(f"Xuất video · {percent}% · {elapsed:.1f} / {seconds:.1f} giây")
+        status = proc.wait()
+        errors.seek(max(0, errors.tell() - 8192))
+        return subprocess.CompletedProcess(command, status, stderr=errors.read())
 
 
 def render(job, work, output, clean=False, speech=False, omit_text=False):
@@ -277,11 +304,21 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
         args += ["-frames:v","1","-an",str(output)]
     else:
         args += ["-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
-    proc = subprocess.run(args,cwd=work,stderr=subprocess.PIPE)
+    seconds = 0
+    if job["task"] == "export" and not clean:
+        if clips:
+            seconds = sum(int(c["end"]) - int(c["start"]) for c in clips) / 1000
+        else:
+            duration = probe.get("format", {}).get("duration")
+            if duration and duration != "N/A":
+                seconds = float(duration)
+    if seconds > 0:
+        progress("Xuất video · 0%")
+    proc = run_encoder(args, work, seconds)
     if proc.returncode and graph and b"Unrecognized option 'filter_complex_script'" in proc.stderr:
         # New FFmpeg versions use the generic file-backed option syntax.
         args[args.index("-filter_complex_script")] = "-/filter_complex"
-        proc = subprocess.run(args,cwd=work,stderr=subprocess.PIPE)
+        proc = run_encoder(args, work, seconds)
     if proc.returncode:
         raise RuntimeError(proc.stderr.decode(errors="replace")[-500:])
 
@@ -388,8 +425,23 @@ def filter_channel_marks(rows):
 
 
 def scan_subtitles(job, speech=None, screen=None):
-    import hashlib
-    import time
+    return filter_scan(job, *read_ocr(job), speech, screen)
+
+
+def filter_scan(job, cues, frames, speech=None, screen=None):
+    if not job["options"].get("filterLogo",True):
+        return cues
+    if not frames:
+        return filter_channel_marks(cues) if speech is None else cues
+    from services.ocr_channels import classify
+    clean,extra,removed,moving = classify(cues,frames,speech)
+    if screen is not None:
+        screen.extend(extra)
+    progress(f"OCR · Lọc {removed} lần xuất hiện logo · {moving} logo di động")
+    return clean
+
+
+def read_ocr(job, speech_job=None):
     from ocr_quality import ocr_quality
 
     opts, video = job["options"], job["video"]
@@ -407,30 +459,24 @@ def scan_subtitles(job, speech=None, screen=None):
     os.environ["OCR_SUBTITLE_REGION"] = opts["region"]
     os.environ.pop("OCR_SUBTITLE_RECT", None)
     stat = Path(video).stat()
-    key = [2, str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
+    smart = quality in ("standard","balanced") and opts.get("smartOCR", True)
+    key = [3, smart, str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
            opts["source"], opts["region"], quality, Path(__file__).resolve().parents[1].joinpath("app/ocr_processor.py").stat().st_mtime_ns,
            sorted((k,v) for k,v in os.environ.items() if k.startswith("OCR_"))]
     cache = ROOT/"temp"/"studio_ocr"/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
-    def process(cues, frames):
-        if not opts.get("filterLogo",True):
-            return cues
-        if not frames:
-            return filter_channel_marks(cues) if speech is None else cues
-        from services.ocr_channels import classify
-        clean,extra,removed,moving = classify(cues,frames,speech)
-        if screen is not None:
-            screen.extend(extra)
-        progress(f"OCR · Lọc {removed} lần xuất hiện logo · {moving} logo di động")
-        return clean
-
     if not opts.get("rescan"):
         try:
             result = json.loads(cache.read_text(encoding="utf8"))
             if isinstance(result,dict) and result.get("cues") and isinstance(result.get("frames"),list):
                 progress("Dùng lại kết quả OCR", len(result["cues"]), "câu")
-                return process(result["cues"],result["frames"])
+                return result["cues"],result["frames"]
         except (OSError, ValueError):
             pass
+    def check_speech():
+        if speech_job is not None and speech_job.done():
+            speech_job.result()  # Propagate failures without scanning the remaining video.
+        return False
+
     started = time.perf_counter()
     progress("Khởi động RapidOCR ·", quality)
     from ocr_processor import transcribe_video_ocr
@@ -443,6 +489,7 @@ def scan_subtitles(job, speech=None, screen=None):
         end = finish / 1000 if finish is not None else None
         rows = transcribe_video_ocr(video, language=opts["source"], region=opts["region"],
             ocr_backend="rapidocr", ocr_quality=quality, start_seconds=start, end_seconds=end,
+            smart_ocr=smart, is_canceled=check_speech,
             on_progress=progress, on_regions=lambda t,boxes: frames.append((offset+t-start,boxes)))
         for row in rows:
             left = max(start, row["start"])
@@ -460,7 +507,7 @@ def scan_subtitles(job, speech=None, screen=None):
             pending.replace(cache)
         except OSError:
             progress("Không ghi được bộ nhớ đệm OCR")
-    return process(cues,frames)
+    return cues,frames
 
 
 API_PRESETS = {
@@ -835,9 +882,117 @@ def revoice_caption(job, work):
     return {"path":str(target), "message":f"Đã lồng lại câu bằng giọng {name}"}
 
 
+def speech_cache_path(wav, model, language, model_dir):
+    # Fingerprint the actual timeline audio, including trims, order and repeats.
+    digest = hashlib.sha256()
+    with open(wav,"rb") as source:
+        for chunk in iter(lambda: source.read(1024*1024),b""):
+            digest.update(chunk)
+    app = Path(__file__).resolve().parents[1]/"app"
+    files = [app/"vad_processor.py", app/"native_accel.py", ROOT/"bin/silero_vad.onnx",
+             app/("sensevoice_processor.py" if model=="sensevoice" else "whisper_processor.py")]
+    if model_dir.is_dir():
+        files.extend(sorted(f for f in model_dir.iterdir() if f.is_file()))
+    stamps = []
+    for file in files:
+        if file.is_file():
+            stat = file.stat()
+            stamps.append((str(file),stat.st_size,stat.st_mtime_ns))
+    settings = [(k,os.getenv(k)) for k in ("CAPCAP_DEVICE","CAPCAP_VAD_THRESHOLD",
+                "CAPCAP_WHISPER_DEVICE","CAPCAP_WHISPER_GPU_BATCHED","CAPCAP_WHISPER_GPU_BATCH_SIZE")]
+    if model != "sensevoice":
+        from asr_options import ASR_FILTER_VERSION, normalize_asr_options
+        settings.extend([ASR_FILTER_VERSION,normalize_asr_options()])
+    digest.update(json.dumps([1,model,language,stamps,settings]).encode())
+    return ROOT/"temp"/"studio_stt"/(digest.hexdigest()+".json")
+
+
+def transcribe_cached(wav, opts):
+    model = opts.get("asr","sensevoice")
+    language = opts["source"]
+    if model in ("base","small","medium","large-v3-turbo"):
+        from whisper_processor import transcribe_audio, _resolve_model_name
+        model_dir = Path(_resolve_model_name(model))
+        argument = model
+    else:
+        from sensevoice_processor import transcribe_audio
+        model_dir = ROOT/"models/sensevoice"
+        argument = str(model_dir)
+    cache = speech_cache_path(wav,model,language,model_dir)
+    if not opts.get("rescan"):
+        try:
+            cues = json.loads(cache.read_text(encoding="utf8"))
+            if isinstance(cues,list) and cues and all(
+                isinstance(c,dict) and isinstance(c.get("text"),str) and
+                isinstance(c.get("start"),(int,float)) and isinstance(c.get("end"),(int,float))
+                and 0 <= c["start"] < c["end"] for c in cues):
+                progress("Dùng lại kết quả STT ·",model,len(cues),"câu")
+                return cues
+        except (OSError,ValueError):
+            pass
+    started = time.perf_counter()
+    cues = transcribe_audio(wav,argument,language=language,on_progress=progress)
+    if not cues:
+        raise ValueError("Không tìm thấy câu nào.")
+    progress(f"STT · {len(cues)} câu trong {time.perf_counter()-started:.1f} giây")
+    pending = cache.with_suffix("." + uuid.uuid4().hex + ".tmp")
+    try:
+        cache.parent.mkdir(parents=True,exist_ok=True)
+        pending.write_text(json.dumps(cues,ensure_ascii=False),encoding="utf8")
+        pending.replace(cache)
+    except (OSError, TypeError, ValueError):
+        from contextlib import suppress
+        with suppress(OSError):
+            pending.unlink()
+        progress("Không ghi được bộ nhớ đệm STT")
+    return cues
+
+
+def recognize_speech(job, work, cues=None):
+    task,opts,video = job["task"],job["options"],job["video"]
+    wav = str(work/"audio.wav")
+    if job.get("clips"):
+        progress("Tách âm thanh theo dòng thời gian")
+        render(dict(job, task="audio"), work, wav, clean=True, speech=True)
+    else:
+        subprocess.run([FFMPEG,"-v","error","-i",video,"-ar","16000","-ac","1",wav],check=True)
+    import wave
+    with wave.open(wav) as audio:
+        while block := audio.readframes(16000):
+            if block.strip(b"\0"):
+                break
+        else:
+            raise ValueError("Âm thanh hoàn toàn im lặng.")
+    if task != "speakers":
+        cues = transcribe_cached(wav,opts)
+    if task=="speakers" or (task=="stt" and opts.get("diarize")):
+        from services.speaker_diarization_service import SpeakerDiarizationService
+        turns = SpeakerDiarizationService().diarize(wav,progress_callback=progress)
+        if not turns:
+            raise ValueError("Không tìm thấy người nói.")
+        assign_speakers(cues,turns)
+    return cues
+
+
 def run_task(job, work):
     import shutil
     task,opts = job["task"],job["options"]
+    if task == "license_install":
+        from services.studio_update import install
+        try:
+            return install(opts, progress)
+        except (ValueError, OSError) as exc:
+            return {"error":str(exc) if isinstance(exc,ValueError) else "Không tải hoặc ghi được bản cập nhật."}
+        except Exception:
+            return {"error":"Gói cập nhật hoặc chữ ký không hợp lệ."}
+    if task in ("license_activate","license_status","license_update"):
+        from services.studio_license import handle
+        return handle(task,opts)
+    if task in ("export","draft","mux","join","split"):
+        from services.studio_license import handle
+        grant = handle("license_status",{})
+        if not grant.get("active"):
+            return {"licenseRequired": True, "error": grant.get("error") or grant["message"]}
     if task == "check_api":
         return check_api(opts)
     if task == "resources":
@@ -897,10 +1052,19 @@ def run_task(job, work):
         return media_tools(job,work,stem)
     if task=="hybrid":
         from services.hybrid_transcript import compare_ocr_and_stt,merge_hybrid_clusters
-        source = job
         screen = []
-        stt = run_task(dict(source,task="stt"),work)["cues"]
-        ocr = scan_subtitles(job,stt,screen)
+        # Keep the OCR engine on this thread. Only merge once both inputs are complete.
+        if device == "cuda" and opts.get("asr","sensevoice") != "sensevoice":
+            progress("Dùng lần lượt STT và OCR để giới hạn bộ nhớ GPU")
+            stt = recognize_speech(job, work)
+            raw, frames = read_ocr(job)
+        else:
+            progress("Chạy song song OCR và STT")
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="StudioSTT") as pool:
+                pending = pool.submit(recognize_speech,job,work)
+                raw, frames = read_ocr(job,pending)
+                stt = pending.result()
+        ocr = filter_scan(job,raw,frames,stt,screen)
         report = compare_ocr_and_stt(ocr,stt,audio_path=str(work/"audio.wav"))
         merged = merge_hybrid_clusters(report["clusters"])
         screen.extend(merged["screen_text_segments"])
@@ -920,38 +1084,16 @@ def run_task(job, work):
         render(job,work,result,clean=task=="audio")
         if not result.is_file():
             raise ValueError("Không có khung hình tại mốc đã chọn.")
+        if task == "export":
+            progress("Đang lưu video…")
         shutil.move(result,target)
+        if task == "export":
+            progress("Xuất video · 100%")
         return {"path":str(target)}
     if task=="ocr":
         cues = scan_subtitles(job)
     elif task in ("stt","speakers"):
-        wav = str(work/"audio.wav")
-        if job.get("clips"):
-            progress("Tách âm thanh theo dòng thời gian")
-            render(dict(job, task="audio"), work, wav, clean=True, speech=True)
-        else:
-            subprocess.run([FFMPEG,"-v","error","-i",video,"-ar","16000","-ac","1",wav],check=True)
-        import wave
-        with wave.open(wav) as audio:
-            while block := audio.readframes(16000):
-                if block.strip(b"\0"):
-                    break
-            else:
-                raise ValueError("Âm thanh hoàn toàn im lặng.")
-        model = opts.get("asr","sensevoice")
-        if task=="stt":
-            if model in ("base","small","medium","large-v3-turbo"):
-                from whisper_processor import transcribe_audio
-            else:
-                from sensevoice_processor import transcribe_audio
-                model = str(ROOT/"models/sensevoice")
-            cues = transcribe_audio(wav,model,language=opts["source"],on_progress=progress)
-        if task=="speakers" or opts.get("diarize"):
-            from services.speaker_diarization_service import SpeakerDiarizationService
-            turns = SpeakerDiarizationService().diarize(wav,progress_callback=progress)
-            if not turns:
-                raise ValueError("Không tìm thấy người nói.")
-            assign_speakers(cues,turns)
+        cues = recognize_speech(job, work, cues)
     elif task=="import":
         from translation.srt_utils import parse_srt
         cues = parse_srt(Path(job["input"]).read_text(encoding="utf-8-sig"))

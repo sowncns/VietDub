@@ -70,3 +70,19 @@ Each stage requires a passing check before moving to the next.
 | 8 | Export and queue | Compare preview to rendered frames and resume interrupted jobs |
 | 9 | Settings, packaging and migration | Test clean Windows installation and opening legacy project copies |
 
+
+## Phát hành bản cập nhật VietDub Studio
+
+Tạo bản build riêng cho Linux x64 hoặc Windows x64 bằng bộ Qt và Rust tương thích với bản cài ban đầu. Trong thư mục gốc của dự án, dùng ví dụ sau với phiên bản mới hơn bản đang chạy.
+
+```sh
+cmake -S desktop_ui -B build -G Ninja -DVIETDUB_VERSION=1.0.1 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target capcap_ui
+python desktop_ui/package_update.py build VietDub-1.0.1-linux-x64.zip
+```
+
+Đưa ZIP lên đường dẫn HTTPS trực tiếp, không chuyển hướng. Trong Admin chọn nền tảng, nhập phiên bản khớp với build, URL và SHA-256 mà lệnh đóng gói in ra. Không dùng bộ cài EXE hoặc tar.gz. Giới hạn tải 256 MiB và giải nén 512 MiB.
+
+Trong app, vào Key → Kiểm tra cập nhật → Cài và khởi động lại. Ứng dụng giữ các bản trong StudioUpdates ở AppLocalDataLocation. Bản cài ban đầu vẫn là điểm khởi chạy và cung cấp môi trường Python, Qt, model, FFmpeg và dữ liệu dùng chung. Bản cập nhật gồm giao diện, thư viện Rust, worker và mã app. Nếu cần thay đổi các thư viện hệ thống hoặc Python, phát hành bộ cài đầy đủ.
+
+Chỉ chuyển current.json sau khi bản mới báo sẵn sàng. Nếu bản đã cài gặp lỗi sau này, mở chương trình gốc với --original để bỏ qua bản cập nhật. Muốn quay hẳn về bản gốc, đóng app và đổi tên current.json. Không xoá thư mục dự án hoặc model.

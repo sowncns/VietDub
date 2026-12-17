@@ -1,4 +1,5 @@
 #include "projects.h"
+#include "updates.h"
 #include <QDir>
 #include <QDateTime>
 #include <QFutureWatcher>
@@ -19,7 +20,10 @@
 #include <QRegularExpression>
 
 static QVariantMap readProject(QString path);
-static QString root() { return QDir::cleanPath(QString::fromUtf8(MEDIA_BIN)+"../.."); }
+static QString root() { return studioWorkspace(); }
+static QString codeRoot() {
+    return qEnvironmentVariableIsSet("VIETDUB_WORKSPACE") ? QCoreApplication::applicationDirPath() : root();
+}
 static QString pythonExecutable() {
 #ifdef Q_OS_WIN
     return root()+"/.venv/Scripts/python.exe";
@@ -29,7 +33,7 @@ static QString pythonExecutable() {
 }
 
 QVariantList Projects::translationPresets() const {
-    QFile file(root()+"/app/translation/prompts/translation_prompt_presets.json");
+    QFile file(codeRoot()+"/app/translation/prompts/translation_prompt_presets.json");
     if (!file.open(QIODevice::ReadOnly)) return {};
     return QJsonDocument::fromJson(file.readAll()).array().toVariantList();
 }
@@ -55,7 +59,7 @@ void Projects::refreshVoices() {
     connect(p,&QProcess::errorOccurred,p,[p](QProcess::ProcessError e) {
         if (e==QProcess::FailedToStart) p->deleteLater();
     });
-    p->start(pythonExecutable(),{"-X","utf8","desktop_ui/worker.py","--voices"});
+    p->start(pythonExecutable(),{"-X","utf8",codeRoot()+"/desktop_ui/worker.py","--voices"});
 }
 
 void Projects::reveal(QUrl file) {
@@ -69,7 +73,13 @@ void Projects::cancel() {
 }
 
 void Projects::run(QString task, QVariantMap options, QUrl input) {
-    const bool globalTask = task == "check_api" || task == "resources" || task == "download_resource";
+    if (task=="license_install") {
+        options["workspace"] = root();
+        options["updates"] = studioUpdates();
+        options["version"] = QCoreApplication::applicationVersion();
+    }
+    const bool globalTask = task == "license_install" || task == "license_status" || task == "license_activate" || task == "license_update"
+        || task == "check_api" || task == "resources" || task == "download_resource";
     if (worker || pending || (!globalTask && current.isEmpty())) return;
     auto p = worker = new QProcess(this);
     p->setProperty("task", task);
@@ -125,7 +135,7 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
     };
     connect(p,&QProcess::finished,this,[finish](int,QProcess::ExitStatus){finish();});
     connect(p,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError e){if(e==QProcess::FailedToStart) finish();});
-    p->start(pythonExecutable(),{"-X","utf8","desktop_ui/worker.py",result});
+    p->start(pythonExecutable(),{"-X","utf8",codeRoot()+"/desktop_ui/worker.py",result});
     p->write(QJsonDocument::fromVariant(job).toJson());
     p->closeWriteChannel();
 }
@@ -281,9 +291,9 @@ QVariantList Projects::recent() const {
 static QByteArray runTool(QString tool, QStringList args) {
     QProcess p;
 #ifdef Q_OS_WIN
-    const QString executable = QString::fromUtf8(MEDIA_BIN) + tool + ".exe";
+    const QString executable = root()+"/bin/ffmpeg/" + tool + ".exe";
 #else
-    const QString bundled = QString::fromUtf8(MEDIA_BIN) + tool;
+    const QString bundled = root()+"/bin/ffmpeg/" + tool;
     QString executable = QFileInfo::exists(bundled) ? bundled : QStandardPaths::findExecutable(tool);
     if (executable.isEmpty()) {
         const QString local = QDir::homePath()+"/.local/bin/"+tool;

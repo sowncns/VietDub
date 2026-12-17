@@ -94,6 +94,8 @@ ApplicationWindow {
     SubtitleMemory { id: subtitleMemory; host: ApplicationWindow.window }
     property alias jobs: jobsDialog
     property alias pipeline: workflow
+    property alias license: licensing
+    LicenseDialog { id: licensing; host: ApplicationWindow.window }
     property alias resources: resourcesDialog
     Pipeline { id: workflow; jobs: jobsDialog }
     Jobs { id: jobsDialog; host: ApplicationWindow.window; flow: workflow }

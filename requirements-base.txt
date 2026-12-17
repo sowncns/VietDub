@@ -3,3 +3,7 @@ requests
 python-dotenv
 pydub
 python-mpv
+
+cryptography>=43
+keyring>=25
+packaging>=24
