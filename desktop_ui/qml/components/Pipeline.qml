@@ -31,7 +31,7 @@ Dialog {
     onClosed: listen.stop()
     readonly property string recognitionTask: ["stt","ocr","hybrid"][method.currentIndex]
     readonly property bool ready: !active && !jobs.running && !!host.store && host.playerView.duration > 0
-    readonly property bool voiceReady: jobs.voiceIndex >= 0 && !!host.voiceIds[jobs.voiceIndex]
+    readonly property bool voiceReady: !host.lockedTrack(3) && jobs.voiceIndex >= 0 && !!host.voiceIds[jobs.voiceIndex]
     readonly property bool canTranslate: existing.length > 0 && !existing.some(r=>r.locked) && jobs.keyReady
     property var steps: []
     property int current: -1
@@ -39,7 +39,7 @@ Dialog {
     property bool reuseVoice: false
     property string status: ""
     property string resultUrl: ""
-    readonly property var existing: host.savedLayers.filter(r => r.kind === 0 && r.shown && host.trackOf(r) === host.sourceTrack(""))
+    readonly property var existing: host.savedLayers.filter(r => r.kind === 0 && r.shown && host.trackOf(r) === host.activeSubtitle)
     readonly property bool translated: existing.length > 0 && existing.every(r => !!r.original)
     readonly property bool hasText: existing.length > 0 || recognize.checked
     readonly property bool canStart: ready && !manual

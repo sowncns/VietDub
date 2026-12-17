@@ -1,4 +1,4 @@
-# CapCap Desktop UI v2
+# VietDub Studio 1.0.0
 
 This directory is the new desktop interface. It is independent from the legacy
 PySide6 UI under `ui/`.
@@ -25,7 +25,14 @@ the same original video. Keep it at its original path. Legacy projects are
 separate. Stage 4 requires Qt Multimedia with the FFmpeg backend. Space toggles
 playback, Left and Right seek five seconds, Home rewinds and M toggles mute.
 The output selector defaults to the system device and resets to it when the
-device list changes. Click or drag the timeline ruler to seek.
+device list changes. Click or drag the timeline ruler to seek. Use the wheel to
+zoom at the pointer and Shift + wheel to scroll horizontally.
+
+S1 holds the original captions. Each translation creates a separate subtitle
+track. Click a track header to style the whole track. Its eye toggles preview
+and rendering. Dubbing uses the newest visible subtitle track, while translation
+uses S1 when available. V1 and A1 share cuts, so either lock protects both
+tracks from trimming. Horizontal and vertical flips affect the footage only.
 
 Run `.venv\Scripts\python.exe desktop_ui\check_layout.py path-to-video.mp4`
 with a local clip longer than six seconds containing audio and video. This

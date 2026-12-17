@@ -73,7 +73,7 @@ Rectangle {
         layerFocus = true
         editor.rowIndex = i
         editor.failure = ""
-        redub.checked = !!app.workspace.voicePath && row.shown && app.trackOf(row) === app.sourceTrack("voice") && !app.lockedTrack(3)
+        redub.checked = !!app.workspace.voicePath && row.shown && app.trackOf(row) === (app.workspace.voiceSettings?.subtitleTrack ?? app.activeSubtitle) && !app.lockedTrack(3)
         editor.translation = row.sourceType === "translation"
         editor.key = row.memoryKey || (!row.sourceType && !row.original && row.caption.trim()
             ? "OCR " + app.jobs.codes[app.jobs.sourceIndex] + ":" + row.caption.trim() : "")
@@ -168,7 +168,9 @@ Rectangle {
             CheckBox {
                 id: redub
                 objectName: "redubCaption"
-                visible: !!timeline.app.workspace.voicePath && !!timeline.app.currentLayer?.shown
+                visible: !!timeline.app.workspace.voicePath && !!timeline.app.currentLayer?.shown &&
+                    !timeline.app.lockedTrack(3) && timeline.app.trackOf(timeline.app.currentLayer) ===
+                    (timeline.app.workspace.voiceSettings?.subtitleTrack ?? timeline.app.activeSubtitle)
                 text: "Tự lồng lại câu này · " + editor.voiceName
             }
             Label {
@@ -413,10 +415,10 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         interactive: false
         WheelHandler {
-            parent: lane
             target: null
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: event => {
+                // Wheel coordinates are relative to the scrolled content.
                 if (event.angleDelta.y && !(event.modifiers & Qt.ShiftModifier))
                     timeline.changeZoom(event.angleDelta.y > 0 ? 2 : 0.5, event.x - lane.contentX)
                 else lane.contentX = Math.max(0, Math.min(lane.contentWidth-lane.width,

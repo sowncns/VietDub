@@ -790,6 +790,8 @@ def revoice_caption(job, work):
     source = Path(workspace["voicePath"])
     index = int(opts["index"])
     row = job["layers"][index]
+    if workspace.get("lockedTracks",{}).get(str(track_id(row))):
+        raise ValueError("Dòng phụ đề đã khóa.")
     text = opts["caption"].strip()
     if row["kind"] != 0 or row.get("locked") or not row.get("shown") or not text:
         raise ValueError("Không thể lồng tiếng cho câu đã khóa, ẩn hoặc trống.")
@@ -850,6 +852,8 @@ def run_task(job, work):
         os.environ["CAPCAP_DEVICE"] = device
     directory = ROOT/"output"/"Studio"
     directory.mkdir(parents=True,exist_ok=True)
+    if task in ("voice","revoice") and job.get("workspace",{}).get("lockedTracks",{}).get("3"):
+        raise ValueError("Mở khóa A1 trước khi thay đổi giọng đọc.")
     if task == "revoice":
         return revoice_caption(job, work)
     stem = directory/(Path(job["video"]).stem[:70]+"-"+uuid.uuid4().hex[:10])
@@ -986,7 +990,7 @@ def run_task(job, work):
             timing_sync_mode=opts.get("sync","off"),on_progress=progress)
         target = output_path(job, "03-giong-dich.wav")
         shutil.copyfile(result["voice_track"],target)
-        return {"path":str(target), "voiceSettings":dict(name=name, speed=opts["speed"], target=opts.get("target","vi"))}
+        return {"path":str(target), "voiceSettings":dict(name=name, subtitleTrack=track_id(rows[0]), speed=opts["speed"], target=opts.get("target","vi"))}
     else:
         raise ValueError("Tác vụ không hợp lệ")
     if not cues:

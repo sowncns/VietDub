@@ -248,6 +248,7 @@ ScrollView {
             Label { text: panel.hasText ? "Cỡ chữ · " + Math.round(fontSize.value) + "%" : panel.sample?.kind === 1 ? "Độ mờ" : "Độ đậm" }
             Slider {
                 id: fontSize
+                objectName: "captionSize"
                 Layout.fillWidth: true
                 from: panel.hasText ? 1 : 0
                 to: panel.hasText ? 15 : 100

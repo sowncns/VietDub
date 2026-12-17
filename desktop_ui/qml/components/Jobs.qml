@@ -239,8 +239,9 @@ Dialog {
                 const r = rows[index]
                 if (task === "translate") {
                     const step = Math.max(0.09, r.ph || 0.15)
-                    const below = r.py + step
-                    const y = below + step <= 1 ? below : Math.max(0,r.py - step*(host.subtitleIds.length))
+                    const slotsBelow = Math.floor((1-r.py-step+0.001)/step)
+                    const level = host.subtitleIds.length
+                    const y = level <= slotsBelow ? r.py+level*step : Math.max(0,r.py-(level-Math.max(0,slotsBelow))*step)
                     rows.push(Object.assign({},r,{subtitleTrack:next,language:response.language || codes[targetBox.currentIndex+1],
                         original:r.caption,caption:response.cues[i].text,sourceType:"translation",locked:false,
                         py:y,memoryKey:response.cues[i].memoryKey || ""}))

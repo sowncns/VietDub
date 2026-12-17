@@ -66,10 +66,11 @@ ApplicationWindow {
         for (const r of savedLayers) if (r.kind === 0 && !ids.includes(trackOf(r))) ids.push(trackOf(r))
         return ids.sort((a,b)=>a-b)
     }
+    readonly property var populatedTracks: subtitleIds.filter(id=>savedLayers.some(r=>r.kind===0 && r.shown && trackOf(r)===id))
+    readonly property int activeSubtitle: populatedTracks.filter(id=>!hidden(id)).pop() || -1
     function sourceTrack(task) {
-        const ids = subtitleIds.filter(id=>savedLayers.some(r=>r.kind===0 && r.shown && trackOf(r)===id))
-        if (["translate","original"].includes(task) && ids.includes(1)) return 1
-        return ids.filter(id=>!hidden(id)).pop() || -1
+        if (["translate","original"].includes(task) && populatedTracks.includes(1)) return 1
+        return activeSubtitle
     }
     function preservesLocks(rows) {
         for (const key in (workspace.lockedTracks || {})) {
@@ -196,7 +197,7 @@ ApplicationWindow {
         if (!stack.length) return
         const entry = stack[stack.length-1]
         const rows = entry.rows
-        if (!preservesLocks(rows)) return
+        if (!preservesLocks(rows) || (entry.voicePath && lockedTrack(3))) return
         const previous = {rows:savedLayers, edit:entry.edit, voicePath:entry.voicePath ? workspace.voicePath : ""}
         if (entry.voicePath) {
             const ws = Object.assign({},workspace,{voicePath:entry.voicePath})

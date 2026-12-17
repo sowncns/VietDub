@@ -13,7 +13,7 @@ os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
 os.environ.setdefault("QSG_RHI_BACKEND", "software")
 from PySide6.QtCore import Qt, QPoint, QObject, QUrl, Slot, Signal, Property
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QWheelEvent
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
@@ -171,6 +171,15 @@ with TemporaryDirectory() as root:
         QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,slider.mapToScene(QPoint(5,12)).toPoint())
         QTest.qWait(80)
         assert timeline.property("zoom") == 1
+        lane = window.findChild(QObject,"timelineLane")
+        point = lane.mapToScene(QPoint(225,40))
+        for delta,factor in [(120,2),(120,4),(-120,2),(-120,1)]:
+            event = QWheelEvent(point,window.mapToGlobal(point.toPoint()),QPoint(),QPoint(0,delta),
+                                Qt.NoButton,Qt.NoModifier,Qt.NoScrollPhase,False)
+            app.sendEvent(window,event)
+            QTest.qWait(60)
+            assert timeline.property("zoom")==factor
+            assert abs(lane.property("contentX")-(factor-1)*225)<2
         player.setPosition(5000)
         QTest.qWait(150)
         print("Timeline",timeline.property("editable"),timeline.property("canSplit"),window.property("home"),player.position(),window.isActive())
@@ -557,6 +566,20 @@ with TemporaryDirectory() as root:
         store.completed.emit(dict(cues=[dict(text="Xin chào",memoryKey=pair)]*2,
                                   learned=[dict(key=pair,text="Xin chào")]))
         jobs.applyCues(True)
+        assert len(store.saved)==4 and store.saved[0]["caption"]=="Welcome"
+        timeline.selectTrack(4)
+        QTest.qWait(100)
+        size = next(i for i in window.findChildren(QObject,"captionSize") if i.property("visible"))
+        size.setProperty("value",8)
+        size.moved.emit()
+        assert [r["size"] for r in store.saved]==[5,5,8,8]
+        window.toggleTrack(4,False)
+        assert store.workspace["hiddenTracks"]["4"] and window.property("activeSubtitle")==1
+        window.toggleTrack(4,False)
+        window.toggleTrack(1,True)
+        timeline.selectTrack(1)
+        assert not timeline.property("canDelete")
+        window.toggleTrack(1,True)
         edit_first("Chào mừng", 2)
         assert store.memory[pair]=="Chào mừng" and store.memory["OCR en:Welcom"]=="Welcome"
         print("API presets, key reset, OCR and translation learning OK")
