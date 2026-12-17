@@ -1,0 +1,65 @@
+# CapCap Desktop UI v2
+
+This directory is the new desktop interface. It is independent from the legacy
+PySide6 UI under `ui/`.
+
+## Stack
+
+- Qt 6 Quick/QML for the desktop interface
+- Rust for native commands and high-throughput timeline operations
+- Python worker process for AI, OCR, STT and TTS
+
+## Layout contract
+
+The UI is split into four stable regions.
+
+```text
+Project bar
+Tool rail | Preview canvas | Inspector
+          Timeline
+```
+
+Stage 3 imports one video per project. Studio stores new .ccstudio files and
+JPEG thumbnails in `%LOCALAPPDATA%\CapCap\CapCap\Studio`. Copies reference
+the same original video. Keep it at its original path. Legacy projects are
+separate. Stage 4 requires Qt Multimedia with the FFmpeg backend. Space toggles
+playback, Left and Right seek five seconds, Home rewinds and M toggles mute.
+The output selector defaults to the system device and resets to it when the
+device list changes. Click or drag the timeline ruler to seek.
+
+Run `.venv\Scripts\python.exe desktop_ui\check_layout.py path-to-video.mp4`
+with a local clip longer than six seconds containing audio and video. This
+exercises QML with PySide6, separately from the native CMake build.
+
+Stage 5 builds a Rust DLL with the x86_64-pc-windows-gnu target and Qt's
+MinGW compiler. Install the target using `rustup target add x86_64-pc-windows-gnu`
+and build once before running the playback checks.
+
+Use Ctrl+B at the playhead to split. Drag a clip to another clip to reorder
+it, or drag an edge inward to shorten it. Video and original sound stay
+linked. Join works for adjacent source intervals. Delete keeps at least
+one clip. Ctrl+Z and Ctrl+Y navigate the last 50 edits in the open session.
+Changes are saved immediately to the current Studio project. Save a copy
+first to preserve an earlier cut. Export is planned for Stage 8.
+
+## Build
+
+Run `desktop_ui\run.bat` on the configured Windows workstation. It uses Qt
+6.8.3, MinGW 13.1, CMake and Ninja under `%LOCALAPPDATA%\CapCapQt`.
+
+## Implementation stages
+
+Each stage requires a passing check before moving to the next.
+
+| Stage | Scope | Check |
+|---|---|---|
+| 1 | SDK and independent QML shell | Build and launch with all five regions visible |
+| 2 | Navigation, Vietnamese labels, shortcuts and resizable panels | Switch tools and resize at 1280×720 and 1920×1080 |
+| 3 | Project home and media import | Open, save a copy and reopen without modifying the original |
+| 4 | Video player and audio | Play, pause, seek and switch audio devices on real media |
+| 5 | Timeline and Rust integration | Split, trim, undo, redo and verify saved timing |
+| 6 | Subtitle inspector, blur and mask | Check overlays against source coordinates on portrait and landscape clips |
+| 7 | Python worker, OCR, STT, translation and TTS | Run a short clip, cancel and retry a failed step |
+| 8 | Export and queue | Compare preview to rendered frames and resume interrupted jobs |
+| 9 | Settings, packaging and migration | Test clean Windows installation and opening legacy project copies |
+

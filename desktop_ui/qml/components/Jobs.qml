@@ -1,0 +1,588 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs as Files
+import QtCore
+import QtMultimedia
+import CapCap
+
+Dialog {
+    id: jobs
+    objectName: "studioJobs"
+    required property var host
+    anchors.centerIn: parent
+    width: Math.min(850,host.width-70)
+    height: Math.min(600,host.height-60)
+    title: "Xử lý và hàng đợi"
+    modal: true
+    focus: true
+    closePolicy: Popup.NoAutoClose
+    readonly property var tasks: ["import","ocr","stt","translate","voice","srt","export","hybrid","region","original","shorten","context","summary","hooks","recap","review","preview","frame","audio","mixdown","split","join","mux","draft","speakers","clone"]
+    readonly property var names: ["Nhập SRT","Quét chữ OCR","Nhận dạng giọng nói","Dịch phụ đề","Tạo giọng đọc","Xuất SRT","Xuất video","So sánh OCR + STT","Tìm vùng phụ đề","Xuất SRT gốc","Rút gọn phụ đề","Phân tích ngữ cảnh","Tóm tắt video","Gợi ý mở đầu","Kịch bản recap","Đánh giá kết quả","Xem thử 5 giây","Xuất khung hình","Tách âm gốc","Xuất bản phối","Xuất từng đoạn","Nối video","Thay âm thanh","Bản nháp CapCut","Phân vai thoại","Thêm giọng mẫu"]
+    readonly property var settingsRows: [
+        [],
+        [["Ngôn ngữ gốc", sourceBox.currentText], ["Vùng OCR", regionBox.currentText], ["Chế độ OCR", qualityBox.currentText], ["Nhận dạng giọng nói", recognizer.currentText]],
+        [["Ngôn ngữ gốc", sourceBox.currentText], ["Dịch sang", targetBox.currentText],
+         ["Dịch vụ", jobs.serviceLabel]],
+        [["Ngôn ngữ", targetBox.currentText], ["Giọng đọc", voiceBox.currentText || "Chưa chọn"],
+         ["Tốc độ", speedBox.value + "%"], ["Đồng bộ", syncBox.currentText]]
+    ]
+    readonly property var qualityNames: ["Nhanh", "Cân bằng", "Tiêu chuẩn", "Thích ứng"]
+    property alias filterLogo: logoBox.checked
+    property alias qualityIndex: qualityBox.currentIndex
+    property alias regionIndex: regionBox.currentIndex
+    property alias regions: regionBox.model
+    readonly property var providerIds: ["","","openai","google_ai_studio","ollama","browser_ai","deepseek","claude","openai_api"]
+    readonly property var providerLabels: ["Google Translate","AI theo cấu hình VietDub Studio","OpenAI tương thích","Gemini","Ollama","Browser AI","DeepSeek","Claude","OpenAI"]
+    readonly property var presetModels: ({
+        deepseek:["deepseek-flash","deepseek-v4-pro"],
+        google_ai_studio:["gemini-3.1-flash-lite","gemini-3.8-flash","gemini-4-hydrogen","gemini-4-neon"],
+        claude:["claude-haiku-5-5","claude-sonnet-5-5","claude-opus-5-5"],
+        openai_api:["gpt-5-mini","gpt-5-nano","gpt-5.4-mini","gpt-5.4"]
+    })
+    readonly property string providerId: providerIds[selectedProvider] || ""
+    readonly property bool preset: !!presetModels[providerId]
+    readonly property bool customProvider: !!providerId && !preset && providerId !== "browser_ai"
+    readonly property bool keyReady: preset ? (!!sessionKey.trim() && !!chosenModel)
+        : (!customProvider || (!!chosenModel && (!!sessionKey.trim() || providerId === "ollama")))
+    readonly property string serviceLabel: providerLabels[selectedProvider] || ""
+    function switchProvider(i) {
+        if (i !== selectedProvider) {
+            sessionKey = ""
+            customModel = ""
+            customUrl = ""
+            selectedProvider = i
+            modelIndex = 0
+        }
+    }
+    property int selectedProvider: 0
+    property string styleText: ""
+    property string stylePreset: "general_default"
+    readonly property var styleOptions: {
+        const source = codes[sourceIndex]
+        const all = host.store?.translationPresets || []
+        const matching = all.filter(p => p.id === "general_default" ||
+            (codes[targetIndex+1] === "vi" && (source === "auto" || p.languages.includes(source))))
+        return matching.length ? matching : [{id:"general_default",labelVi:"Phụ đề tiêu chuẩn"}]
+    }
+    readonly property int styleIndex: Math.max(0, styleOptions.findIndex(p => p.id === stylePreset))
+    readonly property string effectivePreset: styleOptions[styleIndex].id
+    function chooseStyle(index) {
+        stylePreset = styleOptions[index].id
+        if (!saveStyle()) stylePreset = host.workspace.translationPreset || "general_default"
+    }
+    property bool checking: false
+    property string checkMessage: ""
+    property bool checkPassed: false
+    property string sessionKey: ""
+    property string customModel: ""
+    property string customUrl: ""
+    property int modelIndex: 0
+    onSessionKeyChanged: checkMessage = ""
+    onCustomUrlChanged: { sessionKey = ""; checkMessage = "" }
+    readonly property string chosenModel: preset ? (presetModels[providerId][modelIndex] || "") : customModel.trim()
+    readonly property bool testable: preset || [2,4].includes(selectedProvider)
+    onChosenModelChanged: checkMessage = ""
+    onSelectedProviderChanged: checkMessage = ""
+    function saveStyle() {
+        if (!host?.project || !host.store || (styleText === (host.workspace.translationStyle || "") &&
+                stylePreset === (host.workspace.translationPreset || "general_default"))) return true
+        const workspace = Object.assign({},host.workspace,{translationStyle:styleText,translationPreset:stylePreset})
+        if (!host.store.saveContext(workspace)) return false
+        host.workspace = workspace
+        return true
+    }
+    function checkConnection() {
+        if (!testable || running || checking || !host.store) return
+        checkPassed = false
+        if (!chosenModel || (!sessionKey.trim() && providerId !== "ollama")) {
+            checkMessage = "Chọn model và nhập API key trước."
+            return
+        }
+        checking = true
+        running = true
+        checkMessage = "Đang kiểm tra…"
+        host.store.run("check_api",{provider:providerId,model:chosenModel,key:sessionKey.trim(),
+            base:preset ? "" : customUrl.trim()},"")
+    }
+    required property var flow
+    property alias sourceIndex: sourceBox.currentIndex
+    property alias targetIndex: targetBox.currentIndex
+    property alias syncIndex: syncBox.currentIndex
+    property alias syncModes: syncBox.model
+    property real voiceSpeed: speedBox.value / 100
+    property alias voiceIndex: voiceBox.currentIndex
+    property alias resolutionIndex: resolutionBox.currentIndex
+    property alias resolutions: resolutionBox.model
+    property string historyText: ""
+    function logLine(line) {
+        const key = sessionKey.trim()
+        const clean = key ? String(line).split(key).join("***") : String(line)
+        historyText = (historyText + Qt.formatTime(new Date(), "HH:mm:ss") + "   " + clean + "\n").slice(-48000)
+    }
+    property string task: "export"
+    property bool running: false
+    property string message: ""
+    property var response: ({})
+    property var queue: []
+    property var finished: []
+    readonly property bool analysis: ["shorten","context","summary","hooks","recap"].includes(task)
+    readonly property bool media: ["export","preview","frame","mixdown","draft"].includes(task)
+    property url musicFile
+    onClosed: sample.stop()
+    MediaPlayer { id: sample; audioOutput: AudioOutput {} }
+    Files.FileDialog {
+        id: musicPicker
+        nameFilters: ["Âm thanh (*.mp3 *.wav *.flac *.ogg *.m4a *.aac)"]
+        onAccepted: jobs.musicFile = selectedFile
+    }
+    property bool stopping: false
+    readonly property var codes: ["auto","zh","en","vi","ja","ko"]
+    readonly property var languages: ["Tự nhận diện ngôn ngữ","Tiếng Trung","Tiếng Anh","Tiếng Việt","Tiếng Nhật","Tiếng Hàn"]
+    Settings {
+        category: "StudioJobs"
+        property alias src: sourceBox.currentIndex
+        property alias dst: targetBox.currentIndex
+        property alias resolution: resolutionBox.currentIndex
+        property alias filterLogo: logoBox.checked
+        property alias quality: qualityBox.currentIndex
+        property alias region: regionBox.currentIndex
+        property alias speed: speedBox.value
+        property alias syncMode: syncBox.currentIndex
+    }
+    function showTask(key) {
+        host.playerView.pause()
+        sample.stop()
+        task = key
+        if (media) {
+            mix.checked = !!host.workspace.voicePath
+            original.value = mix.checked ? flow.sourceVolume : 1
+            dub.value = 1
+        }
+        options.contentItem.contentY = 0
+        const saved = host.workspace[key==="summary" ? "summaryNotes" : key]
+        response = (analysis || key==="review") && typeof saved==="string" && saved ? {report:saved} : {}
+        message = response.report ? "Đã lưu trong dự án" : ""
+        open()
+    }
+    function run(file) {
+        if (task === "translate" && !saveStyle()) {
+            if (flow.active) flow.finish("Không lưu được yêu cầu văn phong.")
+            return
+        }
+        running = true
+        logLine("Bắt đầu · " + names[tasks.indexOf(task)])
+        response = {}
+        message = "Đang xử lý…"
+        const useMemory = task === "translate" && selectedProvider > 0 && host.memory.translationEnabled
+        const styleId = (effectivePreset === "general_default" ? "" : " · " + effectivePreset)
+            + (styleText.trim() ? " · " + Qt.md5(styleText.trim()) : "")
+        const prefix = codes[sourceBox.currentIndex] + " → " + codes[targetBox.currentIndex+1] + styleId + ":"
+        const pairs = []
+        const ocr = task === "ocr" && host.memory.ocrEnabled
+        const lookup = ocr ? "OCR " + codes[sourceBox.currentIndex] + ":" : prefix
+        if (useMemory || ocr) {
+            const saved = host.store.readMemory()
+            for (const key of Object.keys(saved)) {
+                if (key.startsWith(lookup)) pairs.push([key.slice(lookup.length),saved[key]])
+            }
+        }
+        host.store.run(task,{runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
+            filterLogo:logoBox.checked,
+            ocrQuality:["fast","balanced","standard","adaptive"][qualityBox.currentIndex],
+            rescan:!flow.active && rescanBox.checked,
+            region:["bottom","top","full"][regionBox.currentIndex],ai:selectedProvider!==0,
+            provider:jobs.analysis || task==="translate" ? jobs.providerId : "",
+            key:jobs.analysis || task==="translate" ? sessionKey.trim() : "",model:chosenModel,base:preset ? "" : customUrl.trim(),style:task==="translate" ? styleText.trim() : "",
+            seconds:(secondsBox.currentIndex+1)*60,duration:host.playerView.duration,position:host.playerView.position,
+            originalVolume:flow.active && flow.includeVoice ? flow.sourceVolume : original.value,musicVolume:music.value,voiceVolume:flow.active ? 1 : dub.value,
+            music:!file && musicFile.toString() ? decodeURIComponent(musicFile.toString().replace(/^file:\/\/\//,"")) : "",
+            aspect:aspectBox.currentText,fit:["fit","blur","fill"][fitBox.currentIndex],
+            fps:[0,24,25,30,50,60][fpsBox.currentIndex],mirror:!file && !!host.workspace.mirror,
+            asr:["sensevoice","base","small","medium","large-v3-turbo"][recognizer.currentIndex],
+            diarize:diarize.checked,sync:["off","smart","timeline","force"][syncBox.currentIndex],
+            engine:engineBox.currentIndex ? "vieneu" : "omnivoice",voiceLabel:voiceLabel.text,transcript:transcript.text,
+            name:host.voiceIds[voiceBox.currentIndex] || "",speed:speedBox.value/100,
+            height:[0,720,1080,1440,2160][resolutionBox.currentIndex],
+            voice:(flow.active ? flow.includeVoice : mix.checked) && !file ? (host.workspace.voicePath || "") : ""}, file || "")
+    }
+    function next() {
+        if (!queue.length || stopping) { running=false; return }
+        const item = queue[0]
+        queue = queue.slice(1)
+        run(item.file)
+    }
+    function processMemory(data) {
+        if (!data.cues?.length || data.error) return
+        if (task === "translate" && data.learned?.length && host.memory.translationEnabled) {
+            const entries = host.store.readMemory()
+            const changes = []
+            for (const item of data.learned) {
+                if (!entries[item.key]) changes.push({key:item.key,before:"",after:item.text})
+            }
+            if (changes.length && host.memory.write(changes)) logLine("Đã ghi nhớ " + changes.length + " bản dịch AI")
+        }
+    }
+    function applyCues(automatic = false) {
+        const rows = host.savedLayers.slice()
+        if (task==="translate" || task==="shorten" || task==="speakers") {
+            const originals = []
+            const source = response.sourceTrack ?? host.sourceTrack(task)
+            const next = Math.max(3,...host.subtitleIds,...Object.keys(host.workspace.hiddenTracks || {}).map(Number),
+                                  ...Object.keys(host.workspace.lockedTracks || {}).map(Number)) + 1
+            rows.forEach((row, index) => {
+                if (row.kind === 0 && row.shown && host.trackOf(row)===source) originals.push(index)
+            })
+            originals.sort((a, b) => rows[a].begin - rows[b].begin)
+            if (originals.length!==response.cues.length) return
+            originals.forEach((index,i) => {
+                const r = rows[index]
+                if (task === "translate") {
+                    const step = Math.max(0.09, r.ph || 0.15)
+                    const below = r.py + step
+                    const y = below + step <= 1 ? below : Math.max(0,r.py - step*(host.subtitleIds.length))
+                    rows.push(Object.assign({},r,{subtitleTrack:next,language:response.language || codes[targetBox.currentIndex+1],
+                        original:r.caption,caption:response.cues[i].text,sourceType:"translation",locked:false,
+                        py:y,memoryKey:response.cues[i].memoryKey || ""}))
+                    return
+                }
+                if (r.locked || host.lockedTrack(source)) return
+                if (task==="speakers") {
+                    rows[index] = Object.assign({},r,{speaker:response.cues[i].speaker || r.speaker || ""})
+                    return
+                }
+                rows[index] = Object.assign({}, r,{original:r.original||r.caption,caption:response.cues[i].text,
+                    sourceType:"edited",memoryKey:response.cues[i].memoryKey || ""})
+            })
+        } else {
+            for (const c of response.cues) {
+                const begin = Math.max(0,Math.round(c.start*1000))
+                const finish = Math.min(host.playerView.duration,Math.round(c.end*1000))
+                if (finish<=begin || !c.text) continue
+                rows.push({kind:0,begin:begin,finish:finish,caption:c.text,sourceType:task,memoryKey:task === "ocr" ? c.memoryKey : "",original:c.original||"",asset:"",px:0.1,py:0.75,pw:0.8,ph:0.18,
+                    strength:100,tint:"#ffffff",size:5,shown:true,speaker:c.speaker||""})
+            }
+        }
+        const profiles = Object.assign({},host.workspace.profiles || {})
+        let changed = false
+        for (const c of response.cues) {
+            if (c.speaker && !profiles[c.speaker]) {
+                profiles[c.speaker]={name:c.speaker,relations:{}}
+                changed=true
+            }
+        }
+        if (changed) {
+            const ws=Object.assign({},host.workspace,{profiles:profiles})
+            if (!host.store.saveContext(ws)) return
+            host.workspace=ws
+        }
+        if (!host.commitLayers(rows)) return
+        if (!automatic) {
+            host.selectTool(4)
+            close()
+        }
+        return true
+    }
+    Connections {
+        target: jobs.host.store
+        ignoreUnknownSignals: true
+        function onProgress(message) {
+            if (!jobs.running) return
+            jobs.message = message
+            jobs.logLine(message)
+        }
+        function onCompleted(data) {
+            if (!jobs.running) return
+            if (jobs.checking) {
+                jobs.checking = false
+                jobs.running = false
+                jobs.checkPassed = !data.error && !!data.message
+                jobs.checkMessage = data.error || data.message || "Không nhận được phản hồi."
+                jobs.logLine(jobs.checkMessage)
+                return
+            }
+            jobs.processMemory(data)
+            jobs.response = data
+            if (jobs.task==="clone" && data.message) jobs.host.store.refreshVoices()
+            jobs.message = data.error || data.message || data.path || (data.region ? "Đã tìm thấy vùng chữ" : data.report ? "" : data.cues?.length + " câu")
+            jobs.logLine((data.error ? "Lỗi · " : "Xong · ") + jobs.message)
+            if (flow.active) {
+                flow.complete(data)
+                return
+            }
+            if (data.summary) {
+                const ws = Object.assign({},jobs.host.workspace,{summary:data.summary,summaryId:data.summaryId})
+                if (jobs.host.store.saveContext(ws)) jobs.host.workspace = ws
+            }
+            if (jobs.task==="voice" && data.path) {
+                const updated = Object.assign({},jobs.host.workspace,{voicePath:data.path,voiceSettings:data.voiceSettings})
+                if (jobs.host.store.saveContext(updated)) {
+                    jobs.host.workspace = updated
+                    jobs.logLine("Đã gắn giọng dịch vào video xem trước và bật trộn khi xuất MP4.")
+                } else jobs.logLine("Đã tạo WAV nhưng không lưu được giọng vào dự án.")
+            }
+            if (jobs.task==="export") {
+                jobs.finished = jobs.finished.concat([jobs.message])
+                if (jobs.queue.length && !jobs.stopping) { Qt.callLater(jobs.next); return }
+            }
+            jobs.running = false
+        }
+    }
+    Files.FileDialog {
+        id: srtPicker
+        nameFilters: ["Phụ đề (*.srt)"]
+        onAccepted: jobs.run(selectedFile)
+    }
+    Files.FileDialog {
+        id: mediaPicker
+        nameFilters: ["mux","clone"].includes(jobs.task) ? ["Âm thanh (*.mp3 *.wav *.flac *.ogg *.m4a *.aac)"] : ["Video (*.mp4 *.mov *.mkv *.avi *.webm)"]
+        onAccepted: jobs.run(selectedFile)
+    }
+    contentItem: RowLayout {
+        spacing: 16
+        ColumnLayout {
+            Layout.preferredWidth: 190
+            Layout.fillHeight: true
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 3
+                model: jobs.names
+                currentIndex: jobs.tasks.indexOf(jobs.task)
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Button {
+                    width: ListView.view.width-10
+                    text: modelData
+                    enabled: !jobs.running
+                    highlighted: jobs.tasks[index]===jobs.task
+                    onClicked: jobs.showTask(jobs.tasks[index])
+                }
+            }
+            Button { Layout.fillWidth: true; enabled: !jobs.running; text: "Nhật ký xử lý"; onClicked: jobs.host.openLog() }
+            Button { Layout.fillWidth: true; enabled: !jobs.running; text: "Đóng"; onClicked: jobs.close() }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 10
+            Label { text: jobs.names[jobs.tasks.indexOf(jobs.task)]; font.pixelSize: 18; font.bold: true }
+            ScrollView {
+                id: options
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(fields.implicitHeight, jobs.height-(jobs.running && !jobs.checking ? 315 : 225))
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                id: fields
+                readonly property var owner: jobs
+                enabled: !jobs.running
+                width: options.availableWidth - 12
+                TranslationStyle { jobs: fields.owner; visible: fields.owner.task === "translate"; compact: true }
+                RowLayout {
+                    visible: ["ocr","stt","translate","hybrid","context","voice"].includes(jobs.task)
+                    ComboBox { id: sourceBox; objectName: "sourceLanguage"; Layout.fillWidth: true; visible: ["ocr","stt","translate","hybrid","context"].includes(jobs.task); model: jobs.languages }
+                    Label { visible: jobs.task === "translate" || jobs.task === "context"; text: "→" }
+                    ComboBox { id: targetBox; Layout.fillWidth: true; visible: ["translate","context","voice"].includes(jobs.task); model: jobs.languages.slice(1); currentIndex: 2 }
+                }
+                RowLayout {
+                    visible: jobs.task==="ocr" || jobs.task==="hybrid"
+                    Label { text: "Chế độ OCR" }
+                    ComboBox { id: qualityBox; Layout.fillWidth: true; model: jobs.qualityNames }
+                    CheckBox { id: rescanBox; text: "Quét lại từ đầu" }
+                }
+                Label {
+                    visible: regionBox.visible && qualityBox.currentIndex === 0
+                    text: "Chữ nhỏ hoặc bị thiếu? Chọn Cân bằng hoặc Tiêu chuẩn."
+                    color: Theme.muted
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                }
+                CheckBox { id: logoBox; visible: regionBox.visible; checked: true; text: "Lọc logo kênh cố định và di động" }
+                ComboBox { id: regionBox; Layout.fillWidth: true; visible: jobs.task==="ocr" || jobs.task==="hybrid"; model: ["Phía dưới","Phía trên","Toàn khung hình"] }
+                RowLayout {
+                    visible: ["stt","hybrid"].includes(jobs.task)
+                    ComboBox { id: recognizer; Layout.fillWidth: true; model: ["SenseVoice","Whisper Base","Whisper Small","Whisper Medium","Whisper Large v3 Turbo"] }
+                    CheckBox { id: diarize; visible: jobs.task==="stt"; text: "Phân vai · Nemotron" }
+                }
+                ComboBox {
+                    id: provider
+                    Layout.fillWidth: true
+                    visible: jobs.task==="translate" || jobs.analysis
+                    objectName: "aiProvider"
+                    model: jobs.providerLabels
+                    currentIndex: jobs.selectedProvider
+                    displayText: jobs.analysis && currentIndex === 0 ? "AI mặc định" : currentText
+                    onActivated: jobs.switchProvider(currentIndex)
+                }
+                ApiFields {
+                    jobs: fields.owner
+                    visible: provider.visible && fields.owner.testable
+                }
+                Button {
+                    visible: ["translate","ocr"].includes(jobs.task)
+                    text: "Bộ nhớ OCR và bản dịch"
+                    onClicked: jobs.host.memory.open()
+                }
+
+                ComboBox { id: secondsBox; visible: jobs.task==="recap"; model: ["60 giây","120 giây","180 giây"] }
+                Label { visible: provider.visible; text: "Gửi phụ đề và ngữ cảnh tới dịch vụ đã chọn."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                ComboBox {
+                    id: voiceBox
+                    visible: jobs.task==="voice"
+                    Layout.fillWidth: true
+                    model: jobs.host.voiceLabels
+                    onModelChanged: currentIndex = Math.max(0,jobs.host.voiceIds.indexOf("ngochuyen"))
+                }
+                ComboBox { id: syncBox; visible: jobs.task==="voice"; Layout.fillWidth: true; model: ["Tốc độ tự nhiên","Đồng bộ thông minh","Ưu tiên dòng thời gian","Ép vừa thời lượng"] }
+                ColumnLayout {
+                    visible: jobs.task==="clone"
+                    Layout.fillWidth: true
+                    ComboBox { id: engineBox; model: ["OmniVoice","VieNeu"] }
+                    TextField { id: voiceLabel; Layout.fillWidth: true; placeholderText: "Tên giọng" }
+                    TextField { id: transcript; Layout.fillWidth: true; placeholderText: "Lời đọc chính xác trong tệp mẫu" }
+                    Label { text: "Chọn mẫu được phép sử dụng, tối đa 30 giây." }
+                }
+                SpinBox { id: speedBox; visible: jobs.task==="voice"; from: 70; to: 180; value: 100; stepSize: 5; textFromValue: v => v+"%" }
+                Label {
+                    visible: ["draft","split","join","mux"].includes(jobs.task)
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: jobs.task==="draft" ? "Thử nghiệm · Chữ và phụ đề có thể sửa. Các lớp khác được gộp vào video nền."
+                        : jobs.task==="split" ? "Mỗi đoạn trên dòng thời gian sẽ thành một tệp MP4 gốc riêng."
+                        : jobs.task==="join" ? "Nối video đã chọn vào cuối bản cắt gốc." : "Thay âm thanh bản cắt gốc bằng tệp đã chọn."
+                }
+                ComboBox { id: resolutionBox; Layout.fillWidth: true; visible: jobs.task==="export"; model: ["H.264 · Kích thước gốc","720p","1080p","1440p","2160p"] }
+                RowLayout {
+                    visible: jobs.media && jobs.task!=="mixdown"
+                    ComboBox { id: aspectBox; Layout.fillWidth: true; model: ["Tỉ lệ gốc","16:9","9:16","1:1","4:5"] }
+                    ComboBox { id: fitBox; enabled: aspectBox.currentIndex>0; Layout.fillWidth: true; model: ["Vừa khung · nền đen","Vừa khung · nền mờ","Cắt đầy khung"] }
+                }
+                RowLayout {
+                    visible: jobs.media
+                    ComboBox { id: fpsBox; model: ["FPS gốc","24 FPS","25 FPS","30 FPS","50 FPS","60 FPS"] }
+                    CheckBox { text: "Lật ngang"; checked: !!jobs.host.workspace.mirror; enabled: !jobs.host.lockedTrack(0); onToggled: jobs.host.flip("mirror") }
+                    Button { text: "Thêm nhạc"; onClicked: musicPicker.open() }
+                    Button { text: "Bỏ nhạc"; enabled: !!jobs.musicFile.toString(); onClicked: jobs.musicFile="" }
+                }
+                Label { visible: jobs.media && !!jobs.musicFile.toString(); text: jobs.musicFile.toString(); elide: Text.ElideMiddle; Layout.fillWidth: true }
+                GridLayout {
+                    visible: jobs.media
+                    columns: 3
+                    Label { text: "Âm gốc" }
+                    Slider { id: original; Layout.fillWidth: true; value: 1 }
+                    Label { text: Math.round(original.value*100)+"%" }
+                    Label { text: "Nhạc nền" }
+                    Slider { id: music; Layout.fillWidth: true; value: 0.3 }
+                    Label { text: Math.round(music.value*100)+"%" }
+                    Label { text: "Giọng đọc" }
+                    Slider { id: dub; Layout.fillWidth: true; value: 1 }
+                    Label { text: Math.round(dub.value*100)+"%" }
+                }
+                CheckBox { id: mix; visible: jobs.media && !!jobs.host.workspace.voicePath && !jobs.queue.length; text: "Trộn giọng đọc đã tạo với âm thanh gốc" }
+                RowLayout {
+                    visible: jobs.task==="export"
+                    ComboBox {
+                        id: projectBox
+                        Layout.fillWidth: true
+                        textRole: "name"
+                        model: jobs.host.store?.recent || []
+                    }
+                    Button {
+                        text: "+ Hàng đợi"
+                        enabled: projectBox.currentIndex>=0
+                        onClicked: jobs.queue = jobs.queue.concat([projectBox.model[projectBox.currentIndex]])
+                    }
+                    Button { enabled: jobs.queue.length>0; text: "Bỏ hết"; onClicked: jobs.queue=[] }
+                }
+            }
+            }
+            ScrollView {
+                visible: !!jobs.response.report && !jobs.checking
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                TextArea { id: report; text: jobs.response.report || ""; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap }
+            }
+            LogBox {
+                jobs: jobs
+                visible: jobs.running && !jobs.checking
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+            }
+            ListView {
+                visible: !jobs.running && !jobs.response.report
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: jobs.task==="export" ? jobs.finished.concat(jobs.queue.map(p=>p.name)) : (jobs.response.cues || [])
+                delegate: Label {
+                    width: ListView.view.width
+                    wrapMode: Text.WrapAnywhere
+                    padding: 5
+                    text: typeof modelData==="string" ? modelData : (index+1)+"    "+modelData.text
+                }
+                ScrollBar.vertical: ScrollBar {}
+            }
+            Label { Layout.fillWidth: true; text: jobs.message; color: jobs.response.error ? "#ff9999" : Theme.text; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
+            ProgressBar { Layout.fillWidth: true; visible: jobs.running; indeterminate: jobs.running }
+            RowLayout {
+                Button {
+                    visible: jobs.running
+                    text: "Hủy tác vụ"
+                    onClicked: { jobs.stopping=true; jobs.host.store.cancel() }
+                }
+                Button { visible: jobs.running && jobs.queue.length>0; text: "Dừng sau video này"; onClicked: jobs.stopping=true }
+                Button {
+                    visible: !!jobs.response.region
+                    readonly property bool groupBlur: jobs.host.allEffects && jobs.host.blurEffects.length > 0
+                    readonly property bool editBlur: jobs.host.currentLayer?.kind === 1 && !jobs.host.currentLayer.locked
+                    text: groupBlur || editBlur ? "Cập nhật vùng làm mờ" : "Tạo lớp làm mờ"
+                    onClicked: {
+                        const r = jobs.response.region
+                        const rect = {px:r[0],py:r[1],pw:r[2],ph:r[3]}
+                        if (groupBlur) jobs.host.changeEffects(rect,true)
+                        else {
+                            if (!editBlur) {
+                                jobs.host.addLayer(1,"")
+                                rect.begin = 0
+                            }
+                            jobs.host.layers.set(jobs.host.chosen,rect)
+                            jobs.host.persist()
+                        }
+                        jobs.close()
+                    }
+                }
+                Button {
+                    visible: !!jobs.response.report && !jobs.checking
+                    text: "Lưu vào dự án"
+                    onClicked: {
+                        const w = Object.assign({},jobs.host.workspace)
+                        w[jobs.task==="summary" ? "summaryNotes" : jobs.task] = report.text
+                        if (jobs.host.store.saveContext(w)) { jobs.host.workspace=w; jobs.close() }
+                    }
+                }
+                Button {
+                    visible: !!jobs.response.url && ["voice","mixdown","audio"].includes(jobs.task)
+                    text: sample.playing ? "Dừng" : "Nghe thử"
+                    onClicked: { if (sample.playing) sample.stop(); else {sample.source=jobs.response.url;sample.play()} }
+                }
+                Button { visible: !!jobs.response.url; text: "Mở thư mục"; onClicked: jobs.host.store.reveal(jobs.response.url) }
+                Button { visible: !!jobs.response.cues; text: ["translate","shorten","speakers"].includes(jobs.task) ? "Áp dụng" : "Thêm vào phụ đề"; onClicked: jobs.applyCues() }
+                Item { Layout.fillWidth: true }
+                Button {
+                    visible: !jobs.running
+                    enabled: (!provider.visible || jobs.keyReady) && (jobs.task!=="clone" || (!!voiceLabel.text.trim() && !!transcript.text.trim()))
+                    text: jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
+                    highlighted: true
+                    onClicked: {
+                        jobs.stopping=false
+                        if (jobs.task==="import") srtPicker.open()
+                        else if (["join","mux","clone"].includes(jobs.task)) mediaPicker.open()
+                        else if (jobs.task==="export" && jobs.queue.length) jobs.next()
+                        else jobs.run("")
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,455 @@
+{
+  "schema_version": 2,
+  "voices": [
+    {
+      "id": "banmai",
+      "name": "Ban Mai",
+      "provider": "piper",
+      "provider_voice": "models/piper/banmai.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "chieuthanh",
+      "name": "Chiêu Thanh",
+      "provider": "piper",
+      "provider_voice": "models/piper/chieuthanh.onnx",
+      "language": "vi",
+      "gender": "Male",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "cuc",
+      "name": "Cúc",
+      "provider": "piper",
+      "provider_voice": "models/piper/cuc.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "duyoryx3175",
+      "name": "Duy",
+      "provider": "piper",
+      "provider_voice": "models/piper/duyoryx3175.onnx",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "lacphi",
+      "name": "Lạc Phi",
+      "provider": "piper",
+      "provider_voice": "models/piper/lacphi.onnx",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "maiphuong",
+      "name": "Mai Phương",
+      "provider": "piper",
+      "provider_voice": "models/piper/maiphuong.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "manhdung",
+      "name": "Mạng Dũng",
+      "provider": "piper",
+      "provider_voice": "models/piper/manhdung.onnx",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "minhkhang",
+      "name": "Minh Khang",
+      "provider": "piper",
+      "provider_voice": "models/piper/minhkhang.onnx",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "minhquang",
+      "name": "Minh Quang",
+      "provider": "piper",
+      "provider_voice": "models/piper/minhquang.onnx",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "ngochuyen",
+      "name": "Ngọc Huyền",
+      "provider": "piper",
+      "provider_voice": "models/piper/ngochuyen.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "ngochuyennew",
+      "name": "Ngọc Huyền (New)",
+      "provider": "piper",
+      "provider_voice": "models/piper/ngochuyennew.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "phuongtrang",
+      "name": "Phương Trang",
+      "provider": "piper",
+      "provider_voice": "models/piper/phuongtrang.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "taian2",
+      "name": "Tài An",
+      "provider": "piper",
+      "provider_voice": "models/piper/taian2.onnx",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ],
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "preview_video_url": "",
+      "preview_video_path": ""
+    },
+    {
+      "id": "vi_VN-vais1000-medium",
+      "name": "Vàng",
+      "provider": "piper",
+      "provider_voice": "models/piper/vi_VN-vais1000-medium.onnx",
+      "language": "vi",
+      "gender": "female",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "adam1",
+      "name": "adam1 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/adam1.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "minhthu",
+      "name": "Minhthu (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/minhthu.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "mytam2",
+      "name": "mytam2 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/mytam2.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "mytam2794",
+      "name": "mytam2794 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/mytam2794.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "ngocngan3701",
+      "name": "ngocngan3701 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/ngocngan3701.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "taian4",
+      "name": "taian4 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/taian4.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "thanhphuong2",
+      "name": "thanhphuong2 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/thanhphuong2.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "thientam",
+      "name": "Thientam (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/thientam.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "tranthanh3870",
+      "name": "tranthanh3870 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/tranthanh3870.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "vietthao3886",
+      "name": "vietthao3886 (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/vietthao3886.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    },
+    {
+      "id": "yannew",
+      "name": "Yannew (Local)",
+      "provider": "piper",
+      "provider_voice": "models/piper/yannew.onnx",
+      "language": "vi",
+      "gender": "",
+      "tier": "free",
+      "preview_video_url": "",
+      "preview_video_path": "",
+      "preview_audio_url": "",
+      "preview_audio_path": "",
+      "enabled": true,
+      "tags": [
+        "local",
+        "piper"
+      ]
+    }
+  ]
+}

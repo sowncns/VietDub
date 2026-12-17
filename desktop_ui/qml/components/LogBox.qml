@@ -1,0 +1,43 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import CapCap
+
+Rectangle {
+    id: box
+    required property var jobs
+    color: "#0e121b"
+    radius: 9
+    border.color: Theme.border
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 4
+        RowLayout {
+            Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 4; color: box.jobs.running ? Theme.success : Theme.muted }
+            Label { text: "Nhật ký xử lý"; font.bold: true; Layout.fillWidth: true }
+            Button { flat: true; text: "Sao chép"; enabled: !!output.length; onClicked: { output.selectAll(); output.copy(); output.deselect() } }
+            Button { flat: true; text: "Xóa"; enabled: !box.jobs.running && !!output.length; onClicked: box.jobs.historyText = "" }
+        }
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            TextArea {
+                id: output
+                objectName: "logOutput"
+                text: box.jobs.historyText
+                placeholderTextColor: Theme.muted
+                placeholderText: "Thông báo và kết quả từng bước sẽ hiện ở đây."
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                color: "#b7d4ed"
+                font.family: "Consolas"
+                background: null
+                onTextChanged: cursorPosition = length
+            }
+        }
+    }
+}

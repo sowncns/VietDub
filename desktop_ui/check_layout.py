@@ -1,0 +1,569 @@
+"""Exercise the QML shell without launching the legacy editor."""
+import os
+import json
+import shutil
+import sys
+import ctypes
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QT_QPA_FONTDIR"] = str(Path(os.environ["WINDIR"]) / "Fonts")
+os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
+os.environ.setdefault("QSG_RHI_BACKEND", "software")
+from PySide6.QtCore import Qt, QPoint, QObject, QUrl, Slot, Signal, Property
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickWindow
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtTest import QTest
+
+app = QGuiApplication([])
+app.setOrganizationName("CapCapTests")
+app.setApplicationName("Layout")
+class EditStore(QObject):
+    translationPresets = Property("QVariantList", lambda self: json.loads(
+        (Path(__file__).resolve().parents[1]/"app/translation/prompts/translation_prompt_presets.json").read_text(encoding="utf8")),constant=True)
+    memory = {}
+    @Slot(result="QVariantMap")
+    def readMemory(self):
+        return self.memory
+    @Slot("QVariantList",result=bool)
+    def updateMemory(self, changes):
+        for change in changes:
+            if self.memory.get(change["key"],"") != change["before"]:
+                return False
+            if change["after"]:
+                self.memory[change["key"]] = change["after"]
+            else:
+                self.memory.pop(change["key"],None)
+        return True
+    progress = Signal(str)
+    completed = Signal("QVariantMap")
+    catalog = Property("QVariantMap", lambda self: {"test": "Giọng thử"}, constant=True)
+    @Slot()
+    def cancel(self):
+        self.completed.emit(dict(error="Đã hủy"))
+    @Slot(str, "QVariantMap", QUrl)
+    def run(self, task, options, source):
+        self.calls.append((task, options))
+        self.progress.emit("Đang thử " + task)
+    opened = Signal("QVariantMap")
+    failed = Signal(str)
+    busy = Property(bool,lambda self: False,constant=True)
+    recent = Property("QVariantList", lambda self: [
+        dict(name=name, thumb="", duration="00:00:12", resolution="640 × 360", date="12/12/2026", file="")
+        for name in ("Đường về", "Ánh sáng")
+    ], constant=True)
+    @Slot("QVariantMap",result=bool)
+    def saveContext(self, workspace):
+        self.workspace = workspace
+        return True
+    @Slot("QVariantList",result=bool)
+    def saveLayers(self, rows):
+        self.saved = rows
+        return True
+
+    @Slot("QVariantList", int, int, int, int, result="QVariantList")
+    def edit(self, rows, limit, op, index, value):
+        library = Path(os.environ["LOCALAPPDATA"]) / "CapCapQt/build-studio/studio_edits.dll"
+        edit = ctypes.CDLL(str(library)).edit_clips
+        edit.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_size_t, ctypes.c_int,
+                         ctypes.c_int, ctypes.c_size_t, ctypes.c_int]
+        edit.restype = ctypes.c_size_t
+        values = (ctypes.c_int * (2 * len(rows) + 2))()
+        for i, row in enumerate(rows):
+            values[i*2:i*2+2] = [row["start"],row["end"]]
+        count = edit(values, len(rows), limit, op, index, value)
+        return [dict(start=values[2*i],end=values[2*i+1]) for i in range(count)]
+
+with TemporaryDirectory() as root:
+    module = Path(root) / "CapCap"
+    module.mkdir()
+    entries = ["module CapCap"]
+    shutil.copy(Path(__file__).with_name("qml") / "components/vietdub.png", module)
+    for file in Path(__file__).with_name("qml").rglob("*.qml"):
+        shutil.copy(file, module)
+        prefix = "singleton " if file.stem == "Theme" else ""
+        entries.append(f"{prefix}{file.stem} 1.0 {file.name}")
+    (module / "qmldir").write_text("\n".join(entries))
+    engine = QQmlApplicationEngine()
+    engine.warnings.connect(lambda messages: print(*[m.toString() for m in messages]))
+    engine.addImportPath(root)
+    engine.loadFromModule("CapCap", "Main")
+    window = engine.rootObjects()[0]
+    window.requestActivate()
+    for width, height in [(1040, 600), (1280, 720), (1920, 1080)]:
+        window.resize(width, height)
+        QTest.qWait(100)
+        for index in range(6):
+            QTest.keyClick(window, Qt.Key_1 + index, Qt.AltModifier)
+            assert window.property("tool") == index
+        for key, prop in [(Qt.Key_BracketLeft, "showTools"), (Qt.Key_BracketRight, "showProps")]:
+            for expected in (False, True):
+                QTest.keyClick(window, key, Qt.ControlModifier)
+                assert window.property(prop) == expected
+        QTest.keyClick(window, Qt.Key_F11)
+        assert window.property("focusView")
+        QTest.keyClick(window, Qt.Key_Escape)
+        QTest.qWait(60)
+        assert not window.property("focusView")
+        for name, delta in [("toolsPane", QPoint(35, 0)), ("tracksPane", QPoint(0, -28))]:
+            pane = window.findChild(QObject, name)
+            before = pane.width() if delta.x() else pane.height()
+            start = pane.mapToScene(QPoint(int(before)+2, 90) if delta.x() else QPoint(300, -2)).toPoint()
+            QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+            QTest.mouseMove(window, start + delta, 30)
+            QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, start + delta)
+            QTest.qWait(50)
+            assert (pane.width() if delta.x() else pane.height()) > before, name
+        shot = window.grabWindow()
+        assert not shot.isNull()
+        shot.scaledToWidth(850).save(str(Path(os.environ["TEMP"]) / f"capcap-layout-{width}.png"))
+        print(width, height, "OK")
+    if len(sys.argv) > 1:
+        source = Path(sys.argv[1]).resolve(strict=True)
+        player = window.findChild(QMediaPlayer, "studioPlayer")
+        audio = window.findChild(QAudioOutput, "studioSound")
+        devices = window.findChild(QObject, "outputDevices")
+        audio.setMuted(True)
+        window.setProperty("project", {"sourceUrl": QUrl.fromLocalFile(str(source)),
+                           "name": source.stem, "video": str(source), "thumb": ""})
+        def wait_until(condition):
+            for _ in range(200):
+                QTest.qWait(50)
+                if condition():
+                    return
+            raise AssertionError((player.errorString(), player.position(), player.mediaStatus()))
+        wait_until(lambda: player.isSeekable() and player.hasAudio() and player.hasVideo())
+        QTest.keyClick(window, Qt.Key_Space)
+        wait_until(lambda: player.position() > 300 and player.videoSink().videoFrame().isValid())
+        QTest.keyClick(window, Qt.Key_Space)
+        wait_until(lambda: player.playbackState() == QMediaPlayer.PausedState)
+        paused = player.position()
+        QTest.qWait(200)
+        assert player.position() == paused
+        QTest.keyClick(window, Qt.Key_Right)
+        wait_until(lambda: abs(player.position() - paused - 5000) < 150)
+        outputs = QMediaDevices.audioOutputs()
+        for i, output in enumerate(outputs):
+            devices.setProperty("currentIndex", i + 1)
+            QTest.qWait(100)
+            assert audio.device().id() == output.id()
+            assert abs(player.position() - paused - 5000) < 150
+        devices.setProperty("currentIndex", 0)
+        assert audio.device().id() == QMediaDevices.defaultAudioOutput().id()
+        QTest.keyClick(window, Qt.Key_Home)
+        wait_until(lambda: player.position() < 100)
+        QTest.keyClick(window, Qt.Key_Space)
+        wait_until(lambda: player.position() > 250)
+        window.setProperty("home", True)
+        wait_until(lambda: player.playbackState() == QMediaPlayer.PausedState)
+        print("Playback OK", player.duration(), "ms, outputs:", len(outputs))
+        store = EditStore()
+        window.setProperty("store", store)
+        window.setProperty("home", False)
+        timeline = window.findChild(QObject, "tracksPane")
+        slider = window.findChild(QObject, "timelineZoom")
+        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,slider.mapToScene(QPoint(46,12)).toPoint())
+        QTest.qWait(80)
+        assert timeline.property("zoom") > 1
+        QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,slider.mapToScene(QPoint(5,12)).toPoint())
+        QTest.qWait(80)
+        assert timeline.property("zoom") == 1
+        player.setPosition(5000)
+        QTest.qWait(150)
+        print("Timeline",timeline.property("editable"),timeline.property("canSplit"),window.property("home"),player.position(),window.isActive())
+        QTest.keyClick(window, Qt.Key_B, Qt.ControlModifier)
+        QTest.qWait(100)
+        assert timeline.property("selected") == 1
+        QTest.keyClick(window, Qt.Key_Delete)
+        QTest.qWait(100)
+        assert timeline.property("selected") == 0
+        QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+        QTest.qWait(100)
+        assert timeline.property("selected") == 1
+        QTest.keyClick(window, Qt.Key_Y, Qt.ControlModifier)
+        QTest.qWait(100)
+        assert timeline.property("selected") == 0
+        print("Split, delete, undo and redo OK")
+        QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+        QTest.qWait(100)
+        def drag_clip(start, end):
+            a = timeline.mapToScene(QPoint(start, 75)).toPoint()
+            b = timeline.mapToScene(QPoint(end, 75)).toPoint()
+            QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, a)
+            QTest.mouseMove(window,b,50)
+            QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier,b)
+            QTest.qWait(100)
+        drag_clip(165,round(timeline.width()-60))
+        assert timeline.property("selected")==1
+        QTest.keyClick(window, Qt.Key_Home)
+        wait_until(lambda: player.position()==5000)
+        drag_clip(157,180)
+        assert player.position()>5000
+        trimmed = player.position()
+        drag_clip(157, 142)
+        assert 5000 <= player.position() < trimmed
+        drag_clip(157, 172)
+        player.setPosition(player.duration()-350)
+        QTest.keyClick(window, Qt.Key_Space)
+        wait_until(lambda: 60 < player.position()<3000 and player.isPlaying() and player.videoSink().videoFrame().isValid())
+        player.pause()
+        print("Reorder, trim and source-end transition OK")
+        canvas = window.findChild(QObject,"layerCanvas")
+        QTest.qWait(100)
+        assert canvas.width() > 0 and canvas.height() > 0
+        def correct_aspect():
+            frame = player.videoSink().videoFrame().size()
+            return frame.height()>0 and canvas.height()>0 and abs(canvas.width()/canvas.height()-frame.width()/frame.height()) < .01
+        wait_until(correct_aspect)
+        window.addLayer(0,"")
+        window.change("caption","Chào Việt Nam")
+        QTest.qWait(100)
+        assert store.saved[0]["caption"] == "Chào Việt Nam"
+        def cue_point(fraction):
+            row = store.saved[0]
+            ms = row["begin"] + (row["finish"] - row["begin"]) * fraction
+            return timeline.mapToScene(QPoint(round(155 + ms * timeline.property("scaleMs")),
+                round(60 + 1.5 * timeline.property("trackHeight")))).toPoint()
+        def drag_cue(fraction, dx):
+            start = cue_point(fraction)
+            end = start + QPoint(dx,0)
+            QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+            QTest.mouseMove(window, end, 50)
+            QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, end)
+            QTest.qWait(80)
+        initial = store.saved[0].copy()
+        drag_cue(.5, 50)
+        moved = store.saved[0].copy()
+        assert moved["begin"] > initial["begin"] and moved["finish"]-moved["begin"] == 3000, moved
+        drag_cue(.995, 40)
+        assert store.saved[0]["finish"] > moved["finish"] and store.saved[0]["begin"] == moved["begin"]
+        drag_cue(.005, -20)
+        assert store.saved[0]["begin"] < moved["begin"]
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, cue_point(.5))
+        QTest.qWait(150)
+        field = window.findChild(QObject, "timelineCaption")
+        assert field.hasActiveFocus()
+        field.setProperty("text","Sửa trực tiếp")
+        QTest.keyClick(window, Qt.Key_Return)
+        QTest.qWait(150)
+        assert store.saved[0]["caption"] == "Sửa trực tiếp",store.saved
+        QTest.keyClick(window, Qt.Key_Delete)
+        QTest.qWait(70)
+        assert not store.saved
+        for _ in range(5):
+            QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+            QTest.qWait(60)
+        assert store.saved[0] == initial,store.saved
+        window.choose(0,True)
+        QTest.qWait(100)
+        print("Timeline subtitle move, resize, edit, delete and undo OK")
+        a = canvas.mapToScene(QPoint(round(canvas.width()*.5),round(canvas.height()*.82))).toPoint()
+        QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,a)
+        QTest.mouseMove(window,a+QPoint(0,-35),40)
+        QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,a+QPoint(0,-35))
+        QTest.qWait(100)
+        assert abs(store.saved[0]["py"] - (.75-35/canvas.height())) < .015,store.saved
+        corner = canvas.mapToScene(QPoint(round(canvas.width()*.85)-4,round(canvas.height()*.90)-39)).toPoint()
+        QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,corner)
+        QTest.mouseMove(window,corner+QPoint(-20,15),40)
+        QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,corner+QPoint(-20,15))
+        assert abs(store.saved[0]["pw"]-(.70-20/canvas.width())) < .01
+        image = Path(root)/"logo.png"
+        window.grabWindow().scaledToWidth(64).save(str(image))
+        for kind in (1,2,3):
+            before = window.grabWindow()
+            window.addLayer(kind,QUrl.fromLocalFile(str(image)).toString() if kind==3 else "")
+            QTest.qWait(250)
+            if kind==1 and os.environ["QSG_RHI_BACKEND"]=="d3d11":
+                after = window.grabWindow()
+                at = canvas.mapToScene(QPoint(int(canvas.width()*.25),int(canvas.height()*.85))).toPoint()
+                assert before.copy(at.x(),at.y(),100,15) != after.copy(at.x(),at.y(),100,15), "No blur change"
+                print("Blur pixels changed")
+        assert [r["kind"] for r in store.saved]==[0,1,2,3]
+        for kind in (1,2):
+            window.choose(kind,False)
+            original = store.saved[kind].copy()
+            window.setSubtitleCover(True)
+            QTest.qWait(80)
+            assert store.saved[kind]["coverSubtitles"]
+            windows = window.property("subtitleWindows").toVariant()
+            assert windows == [dict(begin=store.saved[0]["begin"]-50,finish=store.saved[0]["finish"]+50)]
+            window.setSubtitleCover(False)
+            assert store.saved[kind] == original
+        window.choose(3,False)
+        print("Layers, subtitle cover and restore OK",canvas.width(),canvas.height())
+        window.openContext()
+        dialog = window.findChild(QObject,"contextEditor")
+        QTest.qWait(100)
+        dialog.addPerson()
+        dialog.addPerson()
+        dialog.findChild(QObject,"sharedContext").setProperty("text","Ngữ cảnh thử")
+        dialog.save()
+        assert len(store.workspace["profiles"])==2 and store.workspace["context"]=="Ngữ cảnh thử"
+        window.openContext()
+        QTest.qWait(100)
+        assert dialog.findChild(QObject,"sharedContext").property("text")=="Ngữ cảnh thử"
+        dialog.close()
+        print("Context OK")
+        window.bulk("replace","Việt Nam","Studio",0)
+        assert store.saved[0]["caption"]=="Chào Studio"
+        window.history(True)
+        assert store.saved[0]["caption"]=="Chào Việt Nam"
+        window.history(False)
+        assert store.saved[0]["caption"]=="Chào Studio"
+        window.choose(0,False)
+        player.setPosition(player.position()+350)
+        QTest.qWait(100)
+        window.editDialogue(True,4)
+        assert len(store.saved)==5 and store.saved[1]["caption"]=="Studio",store.saved
+        window.choose(0,False)
+        window.editDialogue(False,0)
+        assert len(store.saved)==4 and store.saved[0]["caption"]=="Chào Studio"
+        jobs = window.findChild(QObject,"studioJobs")
+        for task in ("ocr","stt","translate","voice","summary","review","export","draft","mux","join","split","speakers","clone"):
+            jobs.showTask(task)
+            QTest.qWait(35)
+            assert jobs.property("visible") and jobs.property("task")==task
+        jobs.showTask("translate")
+        source_box = jobs.findChild(QObject, "sourceLanguage")
+        source_box.setProperty("currentIndex", 1)
+        QTest.qWait(120)
+        origin = source_box.mapToScene(QPoint(0, 0)).toPoint()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, origin + QPoint(30, 15))
+        QTest.qWait(120)
+        row = origin + QPoint(30, int(source_box.height()) + 20)
+        QTest.mouseMove(window, row)
+        QTest.qWait(100)
+        if source_box.property("highlightedIndex") == 1:
+            QTest.keyClick(window, Qt.Key_Up)
+        QTest.qWait(60)
+        assert source_box.property("highlightedIndex") == 0
+        shot = window.grabWindow()
+        scale = shot.devicePixelRatio()
+        for pos in (origin + QPoint(140, 15), row + QPoint(110, 0)):
+            assert shot.pixelColor(int(pos.x()*scale), int(pos.y()*scale)).lightness() < 125
+        shot.copy(int(origin.x()*scale), int(origin.y()*scale), int(source_box.width()*scale), int(300*scale)).save(
+            str(Path(os.environ["TEMP"]) / "studio-language.png"))
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, row)
+        assert source_box.property("currentIndex") == 0
+        jobs.close()
+        print("Bulk, history, dialogue, jobs OK")
+        window.resize(1040, 600)
+        window.setProperty("home", True)
+        QTest.qWait(200)
+        grid = window.findChild(QObject, "projectGrid")
+        search = window.findChild(QObject, "projectSearch")
+        window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-home.png"))
+        assert grid.property("count") == 2
+        window.findChild(QObject, "projectOrder").setProperty("currentIndex", 1)
+        assert grid.property("model")[0]["name"] == "Ánh sáng"
+        search.setProperty("text", "duong")
+        assert grid.property("count") == 1
+        window.findChild(QObject, "compactView").setProperty("checked", True)
+        assert grid.property("cellHeight") == 96
+        window.setProperty("home", False)
+        for tool, task in enumerate(("import", "ocr", "translate", "voice")):
+            window.selectTool(tool)
+            QTest.qWait(250)
+            window.grabWindow().scaledToWidth(850).save(str(Path(os.environ["TEMP"]) / f"studio-tool-{tool}.png"))
+            pane = window.findChild(QObject, "toolsPane")
+            def descendants(item):
+                for child in item.childItems():
+                    yield child
+                    yield from descendants(child)
+            action = next(i for i in descendants(pane) if i.objectName() == "action_" + task)
+            assert action.width() > 100
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, action.mapToScene(QPoint(30, 15)).toPoint())
+            QTest.qWait(60)
+            assert jobs.property("visible") and jobs.property("task") == task
+            jobs.close()
+        print("Library and inspector actions OK")
+        QTest.qWait(250)
+        store.calls = []
+        window.setProperty("project", dict(name="Studio", sourceUrl=QUrl.fromLocalFile(str(source)), layers=[], thumb="",video=str(source)))
+        QTest.qWait(300)
+        auto = window.findChild(QObject, "automaticButton")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, auto.mapToScene(QPoint(30, 15)).toPoint())
+        QTest.qWait(250)
+        pipeline = window.findChild(QObject, "pipeline")
+        assert pipeline.property("visible")
+        window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-auto.png"))
+        method = window.findChild(QObject, "recognitionMethod")
+        method.setProperty("currentIndex", 1)
+        QTest.qWait(120)
+        window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-ocr-dialog.png"))
+        method.setProperty("currentIndex", 0)
+        pipeline.start()
+        for task, result in [
+            ("stt", dict(cues=[dict(start=0,end=1,text="Hello")])),
+            ("translate", dict(cues=[dict(start=0,end=1,text="Xin chào")])),
+            ("voice", dict(path="voice.wav")),
+            ("export", dict(path="out.mp4")),
+        ]:
+            assert store.calls[-1][0] == task,store.calls
+            store.completed.emit(result)
+            QTest.qWait(50)
+        assert store.calls[-1][1]["voice"] == "voice.wav"
+        assert [r["caption"] for r in store.saved] == ["Hello","Xin chào"]
+        assert store.saved[1]["subtitleTrack"] == 4
+        assert not pipeline.property("active")
+        assert "Đang thử stt" in jobs.property("historyText")
+        pipeline.prepare()
+        pipeline.start()
+        assert store.calls[-1][0] == "voice"
+        store.completed.emit(dict(error="Test failure"))
+        QTest.qWait(100)
+        assert not pipeline.property("active") and len(store.calls) == 5
+        assert "Test failure" in jobs.property("historyText")
+        pipeline.start()
+        pipeline.cancelRun()
+        QTest.qWait(100)
+        assert not pipeline.property("active") and len(store.calls) == 6
+        assert "Đã hủy" in jobs.property("historyText")
+        pipeline.close()
+        QTest.qWait(200)
+        jobs.showTask("translate")
+        keyField = jobs.findChild(QObject,"apiKey")
+        modelBox = jobs.findChild(QObject,"aiModel")
+        for index, provider in [(6,"deepseek"),(7,"claude"),(3,"google_ai_studio"),(8,"openai_api")]:
+            jobs.switchProvider(index)
+            QTest.qWait(70)
+            assert jobs.property("providerId")==provider and modelBox.property("count") >= 2
+            assert not keyField.property("text")
+            jobs.setProperty("sessionKey","test-dummy")
+            assert jobs.property("keyReady")
+            jobs.checkConnection()
+            assert store.calls[-1][0] == "check_api" and set(store.calls[-1][1]) == {"key","model","provider","base"}
+            store.completed.emit(dict(message="OK"))
+            assert jobs.property("checkPassed") and jobs.property("checkMessage")=="OK"
+            jobs.setProperty("styleText","Giữ tên nhân vật")
+            QTest.qWait(80)
+            if index==6:
+                window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-style.png"))
+            jobs.run("")
+            assert store.calls[-1][1]["style"]=="Giữ tên nhân vật" and store.calls[-1][1]["memoryPrefix"]!="auto → vi:"
+            assert store.calls[-1][1]["model"] and store.calls[-1][1]["key"]=="test-dummy"
+            store.completed.emit(dict(error="test-dummy"))
+            assert "test-dummy" not in jobs.property("historyText")
+        jobs.switchProvider(0)
+        jobs.close()
+        QTest.qWait(180)
+        window.setProperty("project", dict(name="Learn", sourceUrl=QUrl.fromLocalFile(str(source)), layers=[], thumb="",video=str(source)))
+        QTest.qWait(200)
+        assert jobs.property("styleText") == ""
+        manual = window.findChild(QObject, "manualButton")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, manual.mapToScene(QPoint(25, 15)).toPoint())
+        QTest.qWait(100)
+        assert pipeline.property("manual") and pipeline.property("visible") and not jobs.property("visible")
+        jobs.setProperty("sourceIndex",0)
+        jobs.setProperty("targetIndex",2)
+        QTest.qWait(100)
+        assert len(jobs.property("styleOptions").toVariant()) == 11
+        jobs.chooseStyle(2)
+        assert store.workspace["translationPreset"]=="zh_wuxia_xianxia"
+        jobs.setProperty("styleText","Cổ trang")
+        QTest.qWait(100)
+        window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-manual.png"))
+        start_count = len(store.calls)
+        def run_manual(number):
+            button = window.findChild(QObject,"runStep"+str(number))
+            assert button and button.isVisible() and button.isEnabled(),number
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, button.mapToScene(QPoint(30,15)).toPoint())
+            QTest.qWait(80)
+        run_manual(1)
+        assert store.calls[-1][0]=="stt"
+        store.completed.emit(dict(cues=[dict(start=0,end=3,text="Welcome")]))
+        QTest.qWait(120)
+        assert len(store.calls)==start_count+1 and not pipeline.property("active")
+        selector = pipeline.findChild(QObject,"stepProvider")
+        def choose_provider(index):
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, selector.mapToScene(QPoint(30,15)).toPoint())
+            QTest.qWait(100)
+            assert selector.property("down")
+            if index==6:
+                window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-provider-dropdown.png"))
+            QTest.keyClick(window, Qt.Key_Home)
+            for _ in range(index):
+                QTest.keyClick(window, Qt.Key_Down)
+            QTest.keyClick(window, Qt.Key_Return)
+            QTest.qWait(100)
+            assert jobs.property("selectedProvider") == index, jobs.property("selectedProvider")
+        choose_provider(6)
+        assert not window.findChild(QObject,"runStep2").isEnabled()
+        key = pipeline.findChild(QObject,"apiKey")
+        assert key.isVisible()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, key.mapToScene(QPoint(15,15)).toPoint())
+        QTest.keyClick(window, Qt.Key_X)
+        assert jobs.property("sessionKey") == "x"
+        choose_provider(7)
+        assert not key.property("text")
+        choose_provider(8)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, key.mapToScene(QPoint(15,15)).toPoint())
+        QTest.keyClick(window, Qt.Key_Y)
+        QTest.qWait(80)
+        window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-api-settings.png"))
+        run_manual(2)
+        assert store.calls[-1][0]=="translate"
+        params = store.calls[-1][1]
+        assert params["ai"] and params["provider"] == "openai_api" and params["key"] == "y" and params["model"] == "gpt-5-mini"
+        print("Step 2 AI dropdown, provider change and API key input OK")
+        assert store.calls[-1][1]["translationPreset"]=="zh_wuxia_xianxia"
+        assert store.calls[-1][1]["style"]=="Cổ trang"
+        store.completed.emit(dict(cues=[dict(text="Chào")]))
+        QTest.qWait(120)
+        assert len(store.calls)==start_count+2 and not pipeline.property("active")
+        run_manual(3)
+        assert store.calls[-1][0]=="voice"
+        store.completed.emit(dict(path="manual.wav"))
+        QTest.qWait(100)
+        assert len(store.calls)==start_count+3 and not pipeline.property("active")
+        run_manual(4)
+        assert store.calls[-1][0]=="export" and store.calls[-1][1]["voice"]=="manual.wav"
+        assert len({item[1]["runId"] for item in store.calls[start_count:]})==1
+        store.completed.emit(dict(path="manual.mp4"))
+        QTest.qWait(100)
+        assert not pipeline.property("active")
+        pipeline.close()
+        window.setProperty("project",dict(name="Learn2",sourceUrl=QUrl.fromLocalFile(str(source)),layers=[],thumb="",video=str(source)))
+        QTest.qWait(150)
+        print("Manual step gating, style and API checks OK")
+        jobs.setProperty("task","ocr")
+        jobs.setProperty("sourceIndex",2)
+        def ocr():
+            store.completed.emit(dict(cues=[dict(start=0,end=3,text=store.memory.get("OCR en:Welcom","Welcom"),memoryKey="OCR en:Welcom")]))
+            jobs.applyCues(True)
+            QTest.qWait(80)
+        ocr()
+        assert store.saved[0]["memoryKey"] == "OCR en:Welcom", store.saved
+        def edit_first(text, index=0):
+            timeline.editCaption(index)
+            QTest.qWait(100)
+            assert window.findChild(QObject,"rememberCaption").property("checked")
+            field.setProperty("text",text)
+            QTest.keyClick(window, Qt.Key_Return)
+            QTest.qWait(100)
+        edit_first("Welcome")
+        assert store.memory == {"OCR en:Welcom":"Welcome"},store.memory
+        window.history(True)
+        assert not store.memory
+        window.history(False)
+        ocr()
+        assert store.saved[1]["caption"] == "Welcome"
+        jobs.setProperty("task","translate")
+        pair = "en → vi:Welcome"
+        store.completed.emit(dict(cues=[dict(text="Xin chào",memoryKey=pair)]*2,
+                                  learned=[dict(key=pair,text="Xin chào")]))
+        jobs.applyCues(True)
+        edit_first("Chào mừng", 2)
+        assert store.memory[pair]=="Chào mừng" and store.memory["OCR en:Welcom"]=="Welcome"
+        print("API presets, key reset, OCR and translation learning OK")
+        export = window.findChild(QObject, "exportButton")
+        for width in (1040, 1150, 1240, 1280, 1440, 1920):
+            window.resize(width, 720)
+            QTest.qWait(75)
+            assert export.mapToScene(QPoint(int(export.width()), 0)).x() <= width
+        print("Automatic steps, result transfer, log, cancel, error stop and toolbar OK")
+    window.close()

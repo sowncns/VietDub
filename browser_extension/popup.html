@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VietDub Studio Bridge</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: #141c2e;
+      --card-border: #1f2d47;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #10b981;
+      --yellow: #f59e0b;
+      --red: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    body {
+      width: 280px;
+      background-color: var(--bg);
+      color: var(--text-main);
+      padding: 12px;
+      font-size: 13px;
+      line-height: 1.4;
+      overflow-x: hidden;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 10px;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .app-icon {
+      width: 28px;
+      height: 28px;
+      padding: 3px;
+      border-radius: 6px;
+      background: #ffffff;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+
+    .title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #ffffff;
+      letter-spacing: -0.2px;
+    }
+
+    .version-tag {
+      font-size: 10px;
+      background: #1e293b;
+      color: var(--text-muted);
+      padding: 2px 6px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 12.5px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: #64748b;
+      flex-shrink: 0;
+      transition: all 0.25s ease;
+    }
+
+    .dot.connected {
+      background-color: var(--green);
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+      animation: pulse 2s infinite;
+    }
+
+    .dot.syncing {
+      background-color: var(--yellow);
+      box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+      animation: pulse 1.2s infinite;
+    }
+
+    .dot.disconnected {
+      background-color: #64748b;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    .status-detail {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .active-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+    }
+
+    .active-info {
+      font-size: 11.5px;
+      color: #e2e8f0;
+      font-weight: 500;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: #283548;
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(99, 102, 241, 0.2));
+      border-color: #0284c7;
+      color: #38bdf8;
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.35), rgba(99, 102, 241, 0.35));
+      border-color: #38bdf8;
+    }
+
+    .footer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="header-left">
+      <img class="app-icon" src="icons/icon128.png" alt="VietDub Studio">
+      <span class="title">VietDub Studio Bridge</span>
+    </div>
+    <span class="version-tag">v1.0.0</span>
+  </div>
+
+  <div class="card">
+    <div class="status-badge">
+      <span class="dot disconnected" id="statusDot"></span>
+      <span id="statusText">Chưa kết nối VietDub Studio</span>
+    </div>
+    <div class="status-detail" id="statusDetail">Hãy mở phần mềm VietDub Studio để bắt đầu.</div>
+  </div>
+
+  <div class="active-row" id="activeRow" style="display:none">
+    <span class="active-info" id="activeInfo">Đang chạy: 0 cửa sổ dịch</span>
+    <button class="btn btn-primary" id="btnFocusWindow">Hiện cửa sổ dịch</button>
+  </div>
+
+  <div class="footer-row">
+    <button class="btn" id="btnReconnect">Kết nối lại</button>
+    <span>Cổng 18765</span>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

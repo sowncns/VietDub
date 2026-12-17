@@ -1,0 +1,1011 @@
+"""Studio jobs run outside the Qt process. One JSON request per process."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+from urllib.parse import urlparse
+from urllib.request import url2pathname
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "bin/ffmpeg"
+sys.path[:0] = [str(ROOT/"app"),str(ROOT),str(ROOT/"ui")]
+os.environ["PATH"] = str(BIN)+os.pathsep+os.environ["PATH"]
+import shutil
+
+def tool_path(name):
+    if os.name == "nt":
+        return str(BIN/(name+".exe"))
+    bundled = BIN/name
+    if bundled.is_file():
+        return str(bundled)
+    found = shutil.which(name)
+    if found:
+        return found
+    local = Path.home()/".local/bin"/name
+    if local.is_file():
+        return str(local)
+    return name
+
+FFMPEG = tool_path("ffmpeg")
+FFPROBE = tool_path("ffprobe")
+
+def prepare_fonts(work):
+    if os.name == "nt":
+        fonts = [Path(os.environ["WINDIR"])/"Fonts/segoeuib.ttf", Path(os.environ["WINDIR"])/"Fonts/segoeui.ttf"]
+    else:
+        fonts = []
+        for names in (("NotoSans-Bold.ttf","DejaVuSans-Bold.ttf"), ("NotoSans-Regular.ttf","DejaVuSans.ttf")):
+            for name in names:
+                matches = sorted(Path("/usr/share/fonts").rglob(name))
+                if matches:
+                    fonts.append(matches[0]); break
+            else:
+                fonts.append(None)
+    for source, target in zip(fonts, ("font.ttf", "regular.ttf")):
+        if source and source.is_file():
+            shutil.copyfile(source, work/target)
+
+
+def voice_catalog():
+    voices = {p.stem:p.stem+" · Piper" for p in sorted((ROOT/"models/piper").glob("*.onnx"))}
+    for module,method in (("vieneu_tts","list_all_vieneu_voices"),("engines.omnivoice_tts","list_voices")):
+        try:
+            import importlib
+            for item in getattr(importlib.import_module(module),method)():
+                voices[item["id"]] = item["name"]+" · "+item["provider"]
+        except (ImportError, OSError, ValueError, KeyError):
+            continue
+    return voices
+
+
+def assign_speakers(cues, turns):
+    for cue in cues:
+        def overlap(turn):
+            return min(cue["end"],turn["end"])-max(cue["start"],turn["start"])
+        best = max(turns,key=overlap,default=None)
+        if best and overlap(best)>0:
+            cue["speaker"] = best["speaker"]
+    return cues
+
+
+def progress(*args):
+    print("STUDIO", *args, flush=True)
+
+
+def analyze(task, cues, job, work):
+    opts = job["options"]
+    workspace = job.get("workspace",{})
+    context = {k:workspace.get(k) for k in ("context","profiles")}
+    if task=="review":
+        from services.result_review import evaluate
+        report = evaluate(dict(primary_visible=True, primary=cues, root=str(work),
+            duration=opts.get("duration",0)/1000, video=job["video"]),progress=progress)
+        return {"report":"\n\n".join(r["title"]+" · "+r["detail"].format(**r["params"])
+                for r in report["issues"]) or "Không phát hiện lỗi."}
+    from translation.orchestrator import TranslationOrchestrator
+    from translation.video_summary import transcript_snapshot
+    service = TranslationOrchestrator()
+    args = dict(progress=progress,is_canceled=lambda:False)
+    if task=="context":
+        text = service.extract_dialogue_context(cues,src_lang=opts["source"],target_lang=opts["target"],
+            existing_context=workspace.get("context",""))
+        if not text:
+            raise ValueError("Không có kết quả phân tích.")
+        return {"report":text}
+    if task=="shorten":
+        source = [dict(c,id=str(i)) for i,c in enumerate(cues)]
+        texts = service.shorten_subtitles({"cues":source,"context":context},**args)
+        return {"cues":[dict(c,text=texts[str(i)]) for i,c in enumerate(cues)]}
+    rows, digest = transcript_snapshot(cues)
+    summary = workspace.get("summary") if workspace.get("summaryId")==digest else None
+    if not summary or task=="summary":
+        summary = service.summarize_video(rows,**args)
+    data = summary
+    if task=="hooks":
+        data = service.suggest_video_hooks(summary,**args)
+    elif task=="recap":
+        data = service.write_video_recap((summary,rows,int(opts.get("seconds",60))),**args)
+    return {"summary":summary,"summaryId":digest,"report":json.dumps(data,ensure_ascii=False,indent=2)}
+
+
+def cover_windows(job):
+    from app.layers.follow_subtitles import merge_subtitle_windows
+    return merge_subtitle_windows(
+        dict(start=r["begin"]/1000, end=r["finish"]/1000, text=r["caption"])
+        for r in job["layers"] if r["kind"] == 0 and r["shown"])
+
+
+def track_id(row):
+    return row.get("subtitleTrack",1) if row["kind"]==0 else 2
+
+
+def subtitle_rows(job):
+    hidden = job.get("workspace",{}).get("hiddenTracks",{})
+    rows = [r for r in job.get("layers",[]) if r["kind"]==0 and r.get("shown",True)]
+    ids = {track_id(r) for r in rows}
+    active = 1 if job["task"] in ("translate","original") and 1 in ids else max(
+        (i for i in ids if not hidden.get(str(i))),default=-1)
+    return sorted((r for r in rows if track_id(r)==active),key=lambda r:r["begin"])
+
+
+def render(job, work, output, clean=False, speech=False, omit_text=False):
+    video = job["video"]
+    opts = job["options"]
+    probe = json.loads(subprocess.check_output([FFPROBE,"-v","error","-show_streams",
+        "-show_format","-of","json",video]))
+    has_audio = job["task"]!="frame" and any(s["codec_type"]=="audio" for s in probe["streams"])
+    stream = next(s for s in probe["streams"] if s["codec_type"]=="video" and not s["disposition"]["attached_pic"])
+    w,h = stream["width"],stream["height"]
+    if any(int(s.get("rotation",0))%180 for s in stream.get("side_data_list",[])):
+        w,h = h,w
+    args = [FFMPEG,"-nostdin","-v","error","-n","-i",video]
+    audio_only = job["task"] in ("audio","mixdown")
+    graph = []
+    v,a = "0:V:0","0:a:0"
+    clips = job.get("clips",[])
+    if clips and (not audio_only or has_audio):
+        parts = []
+        for i,c in enumerate(clips):
+            start,end = int(c["start"])/1000,int(c["end"])/1000
+            if not 0 <= start < end:
+                raise ValueError("Mốc cắt không hợp lệ")
+            if not audio_only:
+                graph.append(f"[0:V:0]trim={start}:{end},setpts=PTS-STARTPTS[v{i}]")
+                parts.append(f"[v{i}]")
+            if has_audio:
+                graph.append(f"[0:a:0]atrim={start}:{end},asetpts=PTS-STARTPTS[a{i}]")
+                parts.append(f"[a{i}]")
+        graph.append("".join(parts)+f"concat=n={len(clips)}:v={int(not audio_only)}:a={int(has_audio)}"+("" if audio_only else "[cut]")+("[audio]" if has_audio else ""))
+        v,a = "cut","audio"
+    inputs = 1
+    layers = [] if clean or audio_only else sorted(job.get("layers",[]),key=lambda r: {0:3,3:2,4:3}.get(r["kind"],1))
+    ws = job.get("workspace",{})
+    hidden = {} if clean else ws.get("hiddenTracks",{})
+    if not audio_only and hidden.get("0"):
+        graph.append(f"[{v}]drawbox=color=black:t=fill[black]")
+        v = "black"
+    if not clean and not audio_only and ws.get("flipVertical"):
+        graph.append(f"[{v}]vflip[vertical]")
+        v = "vertical"
+    if not clean and not audio_only and ws.get("mirror",opts.get("mirror")):
+        graph.append(f"[{v}]hflip[mirror]")
+        v = "mirror"
+    windows = cover_windows(job) if any(r.get("coverSubtitles") for r in layers) else []
+    for i,r in enumerate(layers):
+        if hidden.get(str(track_id(r))) or not r["shown"] or (omit_text and r["kind"] in (0,4)):
+            continue
+        x,y,bw,bh = [round(float(r[k])*dim) for k,dim in zip(("px","py","pw","ph"),(w,h,w,h))]
+        bw,bh = max(2,min(bw,w-x)),max(2,min(bh,h-y))
+        start,end = int(r["begin"])/1000,int(r["finish"])/1000
+        when = f"enable='gte(t,{start})*lt(t,{end})'"
+        power = min(1,max(0,int(r["strength"])/100))
+        color = f"0x{int(r['tint'][1:],16):06x}"
+        if r["kind"] in (1,2) and r.get("coverSubtitles"):
+            if not windows:
+                continue
+            when = "enable='" + "+".join(f"gte(t,{s})*lt(t,{e})" for s,e in windows) + "'"
+        elif r["kind"]==1 and r.get("follow"):
+            spans = [(max(start,c["begin"]/1000),min(end,c["finish"]/1000))
+                     for c in layers if c["kind"]==0 and c["shown"]]
+            active = [f"gte(t,{s})*lt(t,{e})" for s,e in spans if e>s]
+            if not active:
+                continue
+            when = "enable='"+"+".join(active)+"'"
+        if r["kind"] in (0,4):
+            (work/f"sub{i}.txt").write_text(r["caption"],encoding="utf8")
+            font = "font.ttf" if r.get("bold",True) else "regular.ttf"
+            effect = (f"drawtext=fontfile='{font}':textfile=sub{i}.txt:expansion=none:fontsize={max(1,round(h*float(r['size'])/100))}"
+                      f":fontcolor={color}:borderw={2 if r.get('outline',True) else 0}:box={int(bool(r.get('backdrop')))}:boxcolor=black@0.65:x={x}+({bw}-text_w)/2:y={y}+({bh}-text_h)/2:{when}")
+            graph.append(f"[{v}]{effect}[out{i}]")
+        elif r["kind"]==1:
+            if not power:
+                continue
+            blur = f"pixelize=w={max(2,int(power*35))}:h={max(2,int(power*35))}" if r.get("pixelate") else f"gblur=sigma={power*48}:steps=3"
+            graph += [f"[{v}]split[base{i}][part{i}]",
+                      f"[part{i}]crop={bw}:{bh}:{x}:{y},{blur}[blur{i}]",
+                      f"[base{i}][blur{i}]overlay={x}:{y}:{when}[out{i}]"]
+        elif r["kind"]==2:
+            graph.append(f"[{v}]drawbox={x}:{y}:{bw}:{bh}:{color}@{power}:t=fill:{when}[out{i}]")
+        elif r["kind"]==3:
+            uri = urlparse(r["asset"])
+            path = Path(url2pathname(uri.path))
+            if uri.scheme!="file" or uri.netloc or path.suffix.lower() not in {".png",".jpg",".jpeg",".webp"} or not path.is_file():
+                raise ValueError("Không tìm thấy logo")
+            args += ["-protocol_whitelist","file","-i",str(path)]
+            graph += [f"[{inputs}:v]scale={bw}:{bh}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={power}[logo{i}]",
+                      f"[{v}][logo{i}]overlay={x}+({bw}-w)/2:{y}+({bh}-h)/2:{when}[out{i}]"]
+            inputs += 1
+        else:
+            raise ValueError("Lớp không hỗ trợ")
+        v = f"out{i}"
+    if hidden.get("3"):
+        if has_audio:
+            graph.append(f"[{a}]volume=0[silent]")
+            a = "silent"
+    elif not clean and job["task"]!="frame":
+        tracks = []
+        if has_audio:
+            graph.append(f"[{a}]volume={float(opts.get('originalVolume',1))}[original]")
+            tracks.append("[original]")
+        for key in ("voice","music"):
+            if not opts.get(key):
+                continue
+            path = Path(opts[key])
+            if not path.is_file() or path.suffix.lower() not in (".wav",".mp3",".m4a",".flac",".aac",".ogg"):
+                raise ValueError("Không đọc được tệp âm thanh.")
+            args += ["-protocol_whitelist","file","-i",str(path)]
+            graph.append(f"[{inputs}:a]volume={float(opts.get(key+'Volume',1))}[{key}]")
+            tracks.append(f"[{key}]")
+            inputs += 1
+        if tracks:
+            length = sum(c["end"]-c["start"] for c in clips)/1000 if clips else float(probe["format"]["duration"])
+            graph.append("".join(tracks)+f"amix=inputs={len(tracks)}:duration=longest:normalize=0,atrim=duration={length}[mix]")
+            a,has_audio = "mix",True
+    height = int(opts.get("height",0)) if not clean else 0
+    aspect = opts.get("aspect","source")
+    if not clean and not audio_only and aspect in ("16:9","9:16","1:1","4:5"):
+        from app.video_layout import filter_chain
+        x,y = map(int,aspect.split(":"))
+        ch = height if height in (720,1080,1440,2160) else h
+        cw = 2*round(ch*x/y/2)
+        mode = opts.get("fit")
+        chain = filter_chain(dict(background="blur" if mode=="blur" else "color",color="#000000"),
+                             cw,ch,w,h,"fill" if mode=="fill" else "fit")
+        graph.append(f"[{v}]{chain}[layout]")
+        v = "layout"
+    elif not audio_only and height in (720,1080,1440,2160):
+        graph.append(f"[{v}]scale=-2:{height}[scaled]")
+        v = "scaled"
+    if graph:
+        (work/"filters.txt").write_text(";\n".join(graph),encoding="utf8")
+        args += ["-filter_complex_script","filters.txt"]
+    if audio_only and not has_audio:
+        raise ValueError("Không có âm thanh để xuất.")
+    for key in ([a] if audio_only else [v,a] if has_audio else [v]):
+        args += ["-map",key if ":" in key else f"[{key}]"]
+    if job["task"] in ("preview","frame") and not clean:
+        args += ["-ss",str(max(0,int(opts.get("position",0)))/1000),"-t","5"]
+    if not clean and int(opts.get("fps",0)) in (24,25,30,50,60):
+        args += ["-r",str(int(opts["fps"]))]
+    if audio_only:
+        if speech:
+            args += ["-ar","16000","-ac","1"]
+        args += ["-vn","-c:a","pcm_s16le",str(output)]
+    elif job["task"]=="frame":
+        args += ["-frames:v","1","-an",str(output)]
+    else:
+        args += ["-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
+    proc = subprocess.run(args,cwd=work,stderr=subprocess.PIPE)
+    if proc.returncode and graph and b"Unrecognized option 'filter_complex_script'" in proc.stderr:
+        # New FFmpeg versions use the generic file-backed option syntax.
+        args[args.index("-filter_complex_script")] = "-/filter_complex"
+        proc = subprocess.run(args,cwd=work,stderr=subprocess.PIPE)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.decode(errors="replace")[-500:])
+
+
+def media_tools(job, work, stem):
+    task, opts = job["task"], job["options"]
+    if task == "draft":
+        from app.capcut.draft_export import DraftExporter
+        # Keep captions editable. Bake cuts, masks, logos and the mix into the base.
+        layers = job.get("layers", [])
+        base = work/"base.mp4"
+        render(job,work,base,omit_text=True)
+        tracks = []
+        for kind in (0,4):
+            text = [dict(type="subtitle" if kind==0 else "text",text=r["caption"],
+                         start=r["begin"]/1000,end=r["finish"]/1000,
+                         position_x=100*(r["px"]+r["pw"]/2),position_y=100*(r["py"]+r["ph"]/2),
+                         font_color=r["tint"],bold=r.get("bold",True))
+                    for r in layers if r["kind"]==kind and r["shown"] and not job.get("workspace",{}).get("hiddenTracks",{}).get(str(track_id(r)))]
+            if text:
+                tracks.append(dict(name="Subtitles" if kind==0 else "Text",layers=text))
+        DraftExporter(ffmpeg=FFMPEG,ffprobe=FFPROBE,progress=progress).export(
+            dict(source_video=str(base),original_audio=str(base),source_canvas=True,source_fps=True,
+                 timeline=dict(tracks=tracks,composition={})),stem)
+        return {"path":str(stem/"draft_content.json")}
+    if task=="split":
+        clips = job.get("clips", [])
+        if len(clips)<2:
+            raise ValueError("Hãy chia video trên dòng thời gian trước.")
+        outputs = work/"parts"
+        outputs.mkdir()
+        for i,clip in enumerate(clips,1):
+            progress(f"Đoạn {i}/{len(clips)}")
+            render(dict(job,clips=[clip]),work,outputs/f"{i:03}.mp4",clean=True)
+        import shutil
+        shutil.move(outputs,stem)
+        return {"path":str(stem/"001.mp4")}
+    source = Path(job["input"])
+    if not source.is_file():
+        raise ValueError("Chưa chọn tệp ghép.")
+    base = work/"base.mp4"
+    render(job,work,base,clean=True)
+    args = [FFMPEG,"-nostdin","-v","error","-n","-i",str(base),"-i",str(source)]
+    if task=="mux":
+        args += ["-map","0:v:0","-map","1:a:0","-c:v","copy","-af","apad","-shortest"]
+    else:
+        def streams(path):
+            return json.loads(subprocess.check_output([FFPROBE,"-v","error","-show_streams",
+                "-show_format","-of","json",str(path)]))
+        info = [streams(base),streams(source)]
+        first = next(s for s in info[0]["streams"] if s["codec_type"]=="video")
+        w,h = first["width"],first["height"]
+        graph = []
+        for i,meta in enumerate(info):
+            graph.append(f"[{i}:V:0]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v{i}]")
+            audio = f"[{i}:a:0]apad" if any(s["codec_type"]=="audio" for s in meta["streams"]) else "anullsrc"
+            graph.append(f"{audio},atrim=duration={float(meta['format']['duration'])},asetpts=PTS-STARTPTS[a{i}]")
+        graph.append("[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
+        args += ["-filter_complex",";".join(graph),"-map","[v]","-map","[a]","-c:v","libx264","-fps_mode","vfr"]
+    result = work/"joined.mp4"
+    subprocess.run(args+["-c:a","aac",str(result)],check=True)
+    import shutil
+    target = Path(str(stem)+".mp4")
+    shutil.move(result,target)
+    return {"path":str(target)}
+
+
+def filter_channel_marks(rows):
+    """Strip recurrent channel labels, preserving dialogue and source timestamps."""
+    import re
+    from collections import Counter
+
+    # Require both standalone and overlaid occurrences before removing a label.
+    counts = Counter(row["text"].strip() for row in rows)
+    marks = {t for t, count in counts.items() if count >= 3
+             and re.fullmatch(r"(?:[一-鿿]{2,5}(?:动画|动漫|影视|剧场)|@[\w.-]{3,30}|[\w.-]{3,20}(?:TV|Studio))", t)}
+    if not marks:
+        return rows
+    contexts = {mark: set() for mark in marks}
+    for line in counts:
+        parts = line.split()
+        if len(parts) > 1:
+            for token in parts:
+                if token in contexts:
+                    contexts[token].add(line)
+    marks = {mark for mark, lines in contexts.items() if len(lines) >= 2}
+    if not marks:
+        return rows
+
+    def is_mark(token):
+        return token in marks or any(len(token) == len(mark) and re.search(r"[一-鿿]", mark) and sum(a != b for a,b in zip(token,mark)) <= 1
+                   for mark in marks)
+
+    result = []
+    for row in rows:
+        parts = row["text"].split()
+        kept = [t for t in parts if not is_mark(t)]
+        if len(parts) == 1 and any(parts[0].startswith(m) and len(parts[0]) == len(m)+1 for m in marks):
+            kept = []
+        if kept:
+            result.append(row if kept == parts else dict(row, text=" ".join(kept)))
+    progress("OCR · Đã lọc tên kênh", ", ".join(sorted(marks)), "·", len(rows)-len(result), "dòng nhiễu")
+    return result
+
+
+def scan_subtitles(job, speech=None, screen=None):
+    import hashlib
+    import time
+    from ocr_quality import ocr_quality
+
+    opts, video = job["options"], job["video"]
+    quality = ocr_quality(opts.get("ocrQuality", "fast"))
+    ranges = []
+    for clip in job.get("clips", []):
+        start, end = int(clip["start"]), int(clip["end"])
+        if not 0 <= start < end:
+            raise ValueError("Mốc cắt không hợp lệ")
+        if ranges and ranges[-1][1] == start:
+            ranges[-1][1] = end
+        else:
+            ranges.append([start, end])
+    # Each Studio job owns its worker process. Honor its selected scan area.
+    os.environ["OCR_SUBTITLE_REGION"] = opts["region"]
+    os.environ.pop("OCR_SUBTITLE_RECT", None)
+    stat = Path(video).stat()
+    key = [2, str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
+           opts["source"], opts["region"], quality, Path(__file__).resolve().parents[1].joinpath("app/ocr_processor.py").stat().st_mtime_ns,
+           sorted((k,v) for k,v in os.environ.items() if k.startswith("OCR_"))]
+    cache = ROOT/"temp"/"studio_ocr"/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
+    def process(cues, frames):
+        if not opts.get("filterLogo",True):
+            return cues
+        if not frames:
+            return filter_channel_marks(cues) if speech is None else cues
+        from services.ocr_channels import classify
+        clean,extra,removed,moving = classify(cues,frames,speech)
+        if screen is not None:
+            screen.extend(extra)
+        progress(f"OCR · Lọc {removed} lần xuất hiện logo · {moving} logo di động")
+        return clean
+
+    if not opts.get("rescan"):
+        try:
+            result = json.loads(cache.read_text(encoding="utf8"))
+            if isinstance(result,dict) and result.get("cues") and isinstance(result.get("frames"),list):
+                progress("Dùng lại kết quả OCR", len(result["cues"]), "câu")
+                return process(result["cues"],result["frames"])
+        except (OSError, ValueError):
+            pass
+    started = time.perf_counter()
+    progress("Khởi động RapidOCR ·", quality)
+    from ocr_processor import transcribe_video_ocr
+    cues, frames = [], []
+    offset = 0
+    for index, (begin, finish) in enumerate(ranges or [(0, None)]):
+        if ranges:
+            progress("Quét đoạn", index + 1, "/", len(ranges))
+        start = begin / 1000
+        end = finish / 1000 if finish is not None else None
+        rows = transcribe_video_ocr(video, language=opts["source"], region=opts["region"],
+            ocr_backend="rapidocr", ocr_quality=quality, start_seconds=start, end_seconds=end,
+            on_progress=progress, on_regions=lambda t,boxes: frames.append((offset+t-start,boxes)))
+        for row in rows:
+            left = max(start, row["start"])
+            right = min(end, row["end"]) if end is not None else row["end"]
+            if right > left:
+                cues.append(dict(row, start=offset + left - start, end=offset + right - start))
+        if end is not None:
+            offset += end - start
+    progress(f"OCR · {len(cues)} câu trong {time.perf_counter()-started:.1f} giây")
+    if cues:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            pending = cache.with_suffix("." + uuid.uuid4().hex + ".tmp")
+            pending.write_text(json.dumps(dict(cues=cues,frames=frames), ensure_ascii=False), encoding="utf8")
+            pending.replace(cache)
+        except OSError:
+            progress("Không ghi được bộ nhớ đệm OCR")
+    return process(cues,frames)
+
+
+API_PRESETS = {
+    "deepseek": "https://api.deepseek.com",
+    "claude": "https://api.anthropic.com/v1/",
+    "openai_api": "https://api.openai.com/v1/",
+    "google_ai_studio": "https://generativelanguage.googleapis.com/v1beta/openai/",
+}
+
+
+def check_api(opts):
+    from openai import OpenAI
+    from urllib.parse import urlsplit
+    provider = opts.get("provider")
+    model = opts.get("model", "").strip()
+    key = opts.get("key", "").strip()
+    url = API_PRESETS.get(provider)
+    if provider in ("openai", "ollama"):
+        url = opts.get("base", "").strip() or ("http://localhost:11434/v1" if provider == "ollama"
+                                                else "https://api.openai.com/v1/")
+    if provider == "ollama":
+        key = key or "ollama"
+    if not url or not model or not key:
+        return {"error": "Chọn dịch vụ, model và nhập API key."}
+    try:
+        endpoint = urlsplit(url)
+        if not endpoint.hostname or (endpoint.scheme != "https" and not (
+                endpoint.scheme == "http" and endpoint.hostname in ("localhost","127.0.0.1","::1"))):
+            return {"error": "Dùng địa chỉ HTTPS hoặc máy chủ cục bộ."}
+        params = dict(model=model, messages=[{"role":"user","content":"Reply with OK."}])
+        if endpoint.hostname == "api.openai.com" and model.startswith("gpt-5"):
+            params.update(max_completion_tokens=64, reasoning_effort="low")
+        else:
+            params.update(max_tokens=16)
+        with OpenAI(api_key=key, base_url=url, timeout=15.0, max_retries=0) as client:
+            reply = client.chat.completions.create(**params)
+            if not reply.choices:
+                return {"error": "Dịch vụ chưa trả về kết quả hợp lệ."}
+        return {"message": "Kết nối thành công · " + model}
+    except Exception as exc:
+        code = getattr(exc, "status_code", None)
+        reason = {
+            400: "Yêu cầu không hợp lệ. Kiểm tra model và cấu hình.",
+            401: "API key bị từ chối. Kiểm tra lại key.",
+            402: "Tài khoản không đủ số dư.",
+            403: "Dịch vụ từ chối quyền truy cập. Kiểm tra quyền dùng model.",
+            404: "Không tìm thấy model hoặc địa chỉ API.",
+            429: "Đã chạm giới hạn yêu cầu hoặc hết hạn mức.",
+        }.get(code, f"Dịch vụ trả lỗi HTTP {code}." if code else "Không kết nối được. Kiểm tra mạng và địa chỉ API.")
+        return {"error": reason}
+
+
+def device_settings():
+    from dotenv import dotenv_values
+    from runtime_paths import workspace_root
+    path = Path(workspace_root()) / ".env"
+    value = dotenv_values(path, interpolate=False).get("CAPCAP_DEVICE") or os.getenv("CAPCAP_DEVICE")
+    return path, (value or "").strip().lower()
+
+
+def gpu_unavailable_reason(service):
+    if os.name == "nt":
+        if not service.is_requirement_met("cuda:whisper"):
+            return "Cần tải gói tăng tốc CUDA trong nhóm GPU."
+        if not service.is_nvidia_driver_available():
+            return "Không tìm thấy GPU NVIDIA khả dụng."
+    else:
+        try:
+            import ctranslate2
+            if ctranslate2.get_cuda_device_count() < 1:
+                return "Không tìm thấy GPU NVIDIA hỗ trợ CUDA."
+        except Exception:
+            return "Không kiểm tra được CUDA. Kiểm tra CTranslate2 và trình điều khiển NVIDIA."
+    return ""
+
+
+def resource_list(requested=None):
+    from services.resource_download_service import ResourceDownloadService
+    service = ResourceDownloadService(str(ROOT))
+    rows = []
+    for item in service.list_resources():
+        rid = str(item.get("id", "")).strip()
+        kind = str(item.get("kind", "")).strip()
+        available = True
+        reason = ""
+        if os.name != "nt" and (rid == "cuda:whisper" or rid.startswith("voice:omnivoice")):
+            available = False
+            reason = "Gói chỉ dành cho Windows."
+        downloadable = bool(item.get("auto_download_supported", service.supports_auto_download(rid))) and available
+        if rid.startswith("voice:omnivoice"):
+            group = "omnivoice"
+        elif kind in ("sensevoice", "whisper_cpu", "ocr"):
+            group = "cpu"
+        elif kind in ("ai", "whisper", "cuda"):
+            group = "gpu"
+        elif kind == "diarization":
+            group = "speaker"
+        elif kind == "voice":
+            group = "voice"
+        else:
+            group = "other"
+        rows.append({
+            "id": rid,
+            "group": group,
+            "name": item.get("name", rid),
+            "kind": kind,
+            "description": item.get("description", ""),
+            "targetDir": item.get("target_dir", ""),
+            "status": item.get("status", "missing"),
+            "statusLabel": item.get("status_label", ""),
+            "installed": item.get("status") == "installed",
+            "downloadable": downloadable,
+            "available": available,
+            "reason": reason,
+            "url": item.get("open_url") or item.get("download_url") or "",
+        })
+    path, device = device_settings()
+    reason = gpu_unavailable_reason(service)
+    if requested is not None:
+        from dotenv import set_key
+        if requested not in ("cpu", "cuda"):
+            raise ValueError("Chế độ xử lý không hợp lệ.")
+        if requested == "cuda" and reason:
+            raise ValueError(reason)
+        if not set_key(str(path), "CAPCAP_DEVICE", requested, quote_mode="never")[0]:
+            raise OSError("Không lưu được chế độ xử lý.")
+        device = requested
+    return {"resources": rows, "deviceMode": "CPU" if device == "cpu" or reason else "GPU",
+            "gpuReason": reason}
+
+
+def download_resources(opts):
+    from services.resource_download_service import ResourceDownloadService
+    ids = [str(item).strip() for item in opts.get("ids", []) if str(item).strip()]
+    if not ids:
+        raise ValueError("Chưa chọn model/tài nguyên để tải.")
+    known = {item["id"]: item for item in resource_list()["resources"]}
+    service = ResourceDownloadService(str(ROOT))
+    downloaded, failed = [], []
+    for index, rid in enumerate(ids, 1):
+        info = known.get(rid)
+        if not info:
+            failed.append({"id": rid, "error": "Không tìm thấy tài nguyên."})
+            continue
+        if not info.get("available", True):
+            failed.append({"id": rid, "name": info["name"], "error": info.get("reason") or "Không hỗ trợ."})
+            continue
+        progress(f"Bắt đầu tải {info['name']} ({index}/{len(ids)})")
+        def emit_resource(percent, message, state, rid=rid, info=info, index=index):
+            try:
+                value = int(percent)
+            except (TypeError, ValueError):
+                value = -1
+            print("STUDIO_RESOURCE " + json.dumps({
+                "resource": rid, "name": info["name"], "index": index,
+                "total": len(ids), "percent": value, "message": str(message or ""),
+                "state": state,
+            }, ensure_ascii=False), flush=True)
+        def report(percent, message, rid=rid, info=info, index=index):
+            emit_resource(percent, message, "running", rid, info, index)
+        try:
+            emit_resource(-1, "Bắt đầu tải…", "running", rid, info, index)
+            service.download_resource(rid, progress_cb=report)
+            downloaded.append({"id": rid, "name": info["name"]})
+            emit_resource(100, "Đã tải xong", "done", rid, info, index)
+            progress(f"Đã tải xong {info['name']}")
+        except Exception as exc:
+            failed.append({"id": rid, "name": info["name"], "error": str(exc)[:400]})
+            emit_resource(-1, str(exc)[:300], "error", rid, info, index)
+            progress(f"Lỗi tải {info['name']}: {str(exc)[:200]}")
+    result = resource_list()
+    result["downloaded"] = downloaded
+    result["failed"] = failed
+    return result
+
+
+def translate_cues(job, cues, translator):
+    opts = job["options"]
+    source, target = opts["source"], opts["target"]
+    use_memory = opts.get("learnTranslation") and opts["ai"]
+    pairs = dict(opts.get("pairs", [])) if use_memory else {}
+    texts = [c["text"].strip() for c in cues]
+    prefix = opts.get("memoryPrefix") or f"{source} → {target}:"
+    missing = [i for i, text in enumerate(texts) if text not in pairs]
+    output = [dict(c, text=pairs.get(text, text)) for c, text in zip(cues, texts)]
+    learned = {}
+    ambiguous = set()
+    logged = {}
+
+    def log_translation(index, translation, label):
+        # Keep each subtitle on one worker protocol line, including multiline SRT.
+        text = " ".join(translation.split())
+        if logged.get(index) == text:
+            return
+        logged[index] = text
+        original = " ".join(texts[index].split())
+        progress(f"{label} [{index + 1}/{len(cues)}] {original} → {text}")
+
+    def on_batch(start, segments):
+        # The provider sees only memory misses. Map back to original cue numbers.
+        for index, segment in zip(missing[start:start + len(segments)], segments):
+            log_translation(index, segment["text"], "Dịch")
+        progress(f"Đã dịch {len(logged)}/{len(cues)} câu ({len(logged)*100//len(cues)}%)")
+
+    if len(missing) < len(cues):
+        progress("Dùng lại bản dịch", len(cues)-len(missing), "câu")
+        for index, text in enumerate(texts):
+            if text in pairs:
+                log_translation(index, pairs[text], "Bộ nhớ")
+    if missing:
+        workspace = job.get("workspace", {})
+        context = {k:workspace.get(k) for k in ("context","profiles")}
+        if not context.get("context") and not context.get("profiles"):
+            context = {}
+        if use_memory:
+            # Only examples already in this project are shared by default.
+            examples = {r["memoryKey"][len(prefix):]: r["caption"] for r in job.get("layers", [])
+                        if r.get("memoryKey","").startswith(prefix) and r.get("shown",True)
+                        and r["memoryKey"][len(prefix):] in pairs}
+            if opts.get("shareExamples"):
+                examples.update(pairs)
+            def grams(text):
+                text = "".join(text.casefold().split())
+                return {text[i:i+2] for i in range(len(text)-1)}
+            terms = grams(" ".join(texts[i] for i in missing))
+            ranked = []
+            for original, translation in examples.items():
+                if not 2 <= len(original) <= 200 or len(translation)>300:
+                    continue
+                tokens = grams(original)
+                score = len(tokens & terms) / max(1,len(tokens))
+                if score >= .3:
+                    ranked.append((score,original,translation))
+            if ranked:
+                context["translation_examples_for_style_only"] = [
+                    {"source":a,"translation":b} for _,a,b in sorted(ranked,reverse=True)[:8]]
+                progress("Tham khảo",min(8,len(ranked)),"ví dụ dịch")
+        selected = str(opts.get("provider") or "").strip()
+        if selected in API_PRESETS:
+            override = "google_ai_studio" if selected == "google_ai_studio" else "openai"
+        else:
+            override = selected if opts["ai"] else "google"
+        result = translator.translate_segments(
+            segments=[cues[i] for i in missing], src_lang=source, target_lang=target,
+            require_ai=selected in API_PRESETS or (
+                bool(opts["ai"]) and selected in ("openai","google_ai_studio","ollama") and bool(str(opts.get("key") or "").strip())),
+            enable_polish=opts["ai"], override_provider=override,
+            style_instruction=opts.get("style",""), context_guidance=json.dumps(context,ensure_ascii=False) if context else "",
+            status_callback=progress, batch_callback=on_batch)
+        if not result.success or len(result.segments)!=len(missing):
+            raise ValueError(" ".join(result.errors) or "Không khớp số câu.")
+        for i, segment in zip(missing, result.segments):
+            translated = segment["text"].strip()
+            log_translation(i, translated, "Dịch")
+            output[i]["text"] = translated
+            if use_memory and result.stage == "ai_direct" and translated and texts[i]:
+                if texts[i] in learned and learned[texts[i]] != translated:
+                    ambiguous.add(texts[i])
+                learned[texts[i]] = translated
+    for text, row in zip(texts,output):
+        if opts["ai"] and text:
+            row["memoryKey"] = prefix + text
+    return {"cues":output, "learned":[{"key":prefix+k,"text":v} for k,v in learned.items()
+                                      if k not in ambiguous and k != v]}
+
+
+def run(job, work):
+    result = run_task(job, work)
+    task, opts = job["task"], job["options"]
+    if result.get("screen"):
+        from translation.srt_utils import to_srt
+        path = output_path(job,"chu-man-hinh.srt")
+        path.write_text(to_srt(sorted(result.pop("screen"),key=lambda c:c["start"]),0),encoding="utf-8-sig")
+        result["screenPath"] = str(path)
+        progress("Chữ trên màn hình ·",str(path))
+    if task not in ("ocr", "stt", "hybrid", "translate") or not result.get("cues"):
+        return result
+    from translation.srt_utils import to_srt
+    cues = result["cues"]
+    if task == "ocr":
+        memory = dict(opts.get("pairs", []))
+        hits = 0
+        for cue in cues:
+            original = cue["text"].strip()
+            cue["memoryKey"] = "OCR " + opts["source"] + ":" + original
+            if original in memory:
+                cue["text"] = memory[original]
+                hits += 1
+        if hits:
+            progress("Đã sửa", hits, "câu từ bộ nhớ OCR")
+    limit = opts.get("duration", 0) / 1000
+    export = []
+    for row in cues:
+        start = max(0, row["start"])
+        end = min(limit, row["end"]) if limit > 0 else row["end"]
+        if end > start and row["text"].strip():
+            export.append(dict(start=start,end=end,text=row["text"]))
+    if not export:
+        raise ValueError("Không có câu nào trong thời lượng video.")
+    suffix = "02-dich" if task == "translate" else "01-goc"
+    path = output_path(job, suffix + ".srt")
+    with path.open("x", encoding="utf-8-sig") as file:
+        file.write(to_srt(export, 0))
+    result["path"] = str(path)
+    return result
+
+
+def output_path(job, suffix):
+    run_id = str(job["options"].get("runId", ""))
+    if not run_id.isascii() or not run_id.isalnum() or len(run_id) > 40:
+        run_id = uuid.uuid4().hex[:10]
+    stem = Path(job["video"]).stem[:70]
+    path = ROOT/"output"/"Studio"/f"{stem}-{run_id}-{suffix}"
+    if path.exists():
+        path = path.with_name(f"{stem}-{run_id}-{uuid.uuid4().hex[:6]}-{suffix}")
+    return path
+
+
+def revoice_caption(job, work):
+    """Rewrite just one subtitle interval in a new copy of the project's dub."""
+    import soundfile as sf
+    import numpy as np
+    from services.workflow_runtime import WorkflowRuntime
+
+    opts = job["options"]
+    workspace = job["workspace"]
+    source = Path(workspace["voicePath"])
+    index = int(opts["index"])
+    row = job["layers"][index]
+    text = opts["caption"].strip()
+    if row["kind"] != 0 or row.get("locked") or not row.get("shown") or not text:
+        raise ValueError("Không thể lồng tiếng cho câu đã khóa, ẩn hoặc trống.")
+    start, end = row["begin"], row["finish"]
+    if start < 0 or end <= start or not source.is_file() or source.suffix.lower() != ".wav":
+        raise ValueError("Kiểm tra mốc phụ đề và tệp giọng đọc WAV.")
+    for i, other in enumerate(job["layers"]):
+        if i != index and track_id(other)==track_id(row) and other["kind"] == 0 and other.get("shown") and other["begin"] < end and other["finish"] > start:
+            raise ValueError("Câu bị chồng thời gian. Chỉnh lại mốc hoặc bỏ chọn lồng lại để chỉ lưu chữ.")
+    settings = workspace.get("voiceSettings") or opts
+    profile = workspace.get("profiles", {}).get(row.get("speaker", ""), {})
+    name = profile.get("voice") or settings["name"]
+    if name not in voice_catalog():
+        raise ValueError("Giọng của nhân vật không còn có sẵn. Chọn lại giọng đọc.")
+    result = WorkflowRuntime(str(ROOT)).run_voice(
+        segments=[dict(start=0, end=(end-start)/1000, text=text)], output_dir=str(work),
+        project_temp_dir=str(work/"tts"), voice_name=name, voice_speed=float(settings["speed"]),
+        target_language=settings["target"], timing_sync_mode="timeline", on_progress=progress)
+    clip = result["segments"][0].get("_wav_path") or result["voice_track"]
+    old = sf.info(source)
+    left, right = round(start*old.samplerate/1000), round(end*old.samplerate/1000)
+    count = right-left
+    speed = sf.info(clip).duration / (count/old.samplerate)
+    if speed > 2:
+        raise ValueError("Câu quá dài cho khoảng thoại. Hãy rút ngắn câu hoặc kéo dài mốc.")
+    filters = ([f"atempo={speed:.6f}"] if speed > 1 else []) + [
+        f"aresample={old.samplerate}", f"apad=whole_len={count}", f"atrim=end_sample={count}",
+        f"afade=t=out:ss={max(0,count-old.samplerate//100)}:ns={old.samplerate//100}"]
+    raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", str(clip), "-af", ",".join(filters),
+                                   "-ac", str(old.channels), "-f", "f32le", "-"])
+    samples = np.frombuffer(raw, dtype="<f4").reshape(-1, old.channels)
+    if len(samples) != count or not np.any(samples):
+        raise ValueError("Không tạo được âm thanh cho câu này.")
+    temp = work/"patched.wav"
+    shutil.copyfile(source, temp)
+    with sf.SoundFile(temp, "r+") as audio:
+        audio.seek(left)
+        audio.write(samples)
+    target = output_path(job, "03-giong-dich.wav")
+    shutil.copyfile(temp, target)
+    return {"path":str(target), "message":f"Đã lồng lại câu bằng giọng {name}"}
+
+
+def run_task(job, work):
+    import shutil
+    task,opts = job["task"],job["options"]
+    if task == "check_api":
+        return check_api(opts)
+    if task == "resources":
+        return resource_list(opts.get("device"))
+    if task == "download_resource":
+        return download_resources(opts)
+    _, device = device_settings()
+    if device != "cpu" and task in ("stt", "speakers", "hybrid", "voice", "clone", "ocr", "export", "preview"):
+        from services.resource_download_service import ResourceDownloadService
+        device = "cpu" if gpu_unavailable_reason(ResourceDownloadService(str(ROOT))) else "cuda"
+    if device in ("cpu", "cuda"):
+        os.environ["CAPCAP_DEVICE"] = device
+    directory = ROOT/"output"/"Studio"
+    directory.mkdir(parents=True,exist_ok=True)
+    if task == "revoice":
+        return revoice_caption(job, work)
+    stem = directory/(Path(job["video"]).stem[:70]+"-"+uuid.uuid4().hex[:10])
+    video = job["video"]
+    rows = subtitle_rows(job)
+    cues = [dict(start=r["begin"]/1000,end=r["finish"]/1000,text=r["caption"],speaker=r.get("speaker","")) for r in rows]
+    provider = opts.get("provider","")
+    if provider in API_PRESETS:
+        if not opts.get("key","").strip() or not opts.get("model","").strip():
+            raise ValueError("Chọn model và nhập API key.")
+        opts["base"] = API_PRESETS[provider]
+        provider = "google_ai_studio" if provider=="google_ai_studio" else "openai"
+    if provider in ("openai","google_ai_studio","ollama","browser_ai"):
+        os.environ["OPENAI_PROVIDER"] = provider
+        prefix = "GOOGLE_AI_STUDIO" if provider=="google_ai_studio" else "OPENAI"
+        key = opts.get("key","").strip()
+        model = opts.get("model","").strip()
+        base = opts.get("base","").strip()
+        if provider == "ollama":
+            key = key or "ollama"
+            base = base or "http://localhost:11434/v1"
+        elif provider == "openai":
+            base = base or "https://api.openai.com/v1/"
+        for suffix,value in (("API_KEY",key),("MODEL",model),("BASE_URL",base)):
+            if value:
+                os.environ[prefix+"_"+suffix] = value
+            else:
+                os.environ.pop(prefix+"_"+suffix,None)
+    if task=="clone":
+        if opts.get("engine")=="vieneu":
+            from vieneu_tts import save_cloned_voice
+        else:
+            from engines.omnivoice_tts import save_cloned_voice
+        save_cloned_voice(name=opts["voiceLabel"],audio_path=job["input"],ref_text=opts["transcript"])
+        return {"message":"Đã thêm giọng vào thư viện."}
+    if task == "region" and job.get("clips"):
+        progress("Chuẩn bị video theo dòng thời gian")
+        video = str(work/"cut.mp4")
+        render(job,work,video,True)
+    if task in ("split","join","mux","draft"):
+        return media_tools(job,work,stem)
+    if task=="hybrid":
+        from services.hybrid_transcript import compare_ocr_and_stt,merge_hybrid_clusters
+        source = job
+        screen = []
+        stt = run_task(dict(source,task="stt"),work)["cues"]
+        ocr = scan_subtitles(job,stt,screen)
+        report = compare_ocr_and_stt(ocr,stt,audio_path=str(work/"audio.wav"))
+        merged = merge_hybrid_clusters(report["clusters"])
+        screen.extend(merged["screen_text_segments"])
+        return {"cues":merged["segments"],"counts":report["counts"],"screen":screen}
+    if task=="region":
+        from services.subtitle_region import detect_region
+        region = detect_region(video)
+        if not region:
+            raise ValueError("Không xác định được vùng chữ.")
+        return {"region":list(region)}
+    if task in ("export","preview","mixdown","audio","frame"):
+        progress("Đang kết xuất")
+        prepare_fonts(work)
+        suffix = {"frame":".png","audio":".wav","mixdown":".wav"}.get(task,".mp4")
+        target = output_path(job, "04-video.mp4") if task == "export" else Path(str(stem)+suffix)
+        result = work/("export"+suffix)
+        render(job,work,result,clean=task=="audio")
+        if not result.is_file():
+            raise ValueError("Không có khung hình tại mốc đã chọn.")
+        shutil.move(result,target)
+        return {"path":str(target)}
+    if task=="ocr":
+        cues = scan_subtitles(job)
+    elif task in ("stt","speakers"):
+        wav = str(work/"audio.wav")
+        if job.get("clips"):
+            progress("Tách âm thanh theo dòng thời gian")
+            render(dict(job, task="audio"), work, wav, clean=True, speech=True)
+        else:
+            subprocess.run([FFMPEG,"-v","error","-i",video,"-ar","16000","-ac","1",wav],check=True)
+        import wave
+        with wave.open(wav) as audio:
+            while block := audio.readframes(16000):
+                if block.strip(b"\0"):
+                    break
+            else:
+                raise ValueError("Âm thanh hoàn toàn im lặng.")
+        model = opts.get("asr","sensevoice")
+        if task=="stt":
+            if model in ("base","small","medium","large-v3-turbo"):
+                from whisper_processor import transcribe_audio
+            else:
+                from sensevoice_processor import transcribe_audio
+                model = str(ROOT/"models/sensevoice")
+            cues = transcribe_audio(wav,model,language=opts["source"],on_progress=progress)
+        if task=="speakers" or opts.get("diarize"):
+            from services.speaker_diarization_service import SpeakerDiarizationService
+            turns = SpeakerDiarizationService().diarize(wav,progress_callback=progress)
+            if not turns:
+                raise ValueError("Không tìm thấy người nói.")
+            assign_speakers(cues,turns)
+    elif task=="import":
+        from translation.srt_utils import parse_srt
+        cues = parse_srt(Path(job["input"]).read_text(encoding="utf-8-sig"))
+    elif not cues:
+        raise ValueError("Chưa có phụ đề đang hiển thị.")
+    elif task in ("review","context","summary","hooks","recap","shorten"):
+        return analyze(task,cues,job,work)
+    elif task in ("srt","original"):
+        if task=="original":
+            for cue,row in zip(cues,rows):
+                cue["text"] = row.get("original") or cue["text"]
+        from translation.srt_utils import to_srt
+        target = output_path(job, "01-goc.srt" if task=="original" else "02-dich.srt")
+        target.write_text(to_srt(cues,0),encoding="utf-8-sig")
+        return {"path":str(target)}
+    elif task=="translate":
+        os.environ["CAPCAP_TRANSLATION_PRESET_ID"] = opts.get("translationPreset") or "general_default"
+        from translation.orchestrator import TranslationOrchestrator
+        for row, cue in zip(rows, cues):
+            key = row.get("memoryKey", "")
+            if row.get("sourceType") == "translation" and key.startswith(opts["source"] + " → ") and ":" in key:
+                cue["text"] = key.split(":",1)[1]
+        return dict(translate_cues(job,cues,TranslationOrchestrator()),sourceTrack=track_id(rows[0]),language=opts["target"])
+    elif task=="voice":
+        from services.workflow_runtime import WorkflowRuntime
+        name = opts["name"]
+        catalog = voice_catalog()
+        if name not in catalog:
+            raise ValueError("Không tìm thấy giọng đã chọn.")
+        for cue in cues:
+            assigned = job.get("workspace",{}).get("profiles",{}).get(cue["speaker"],{}).get("voice")
+            if assigned and assigned in catalog:
+                cue["voice_name"] = assigned
+        result = WorkflowRuntime(str(ROOT)).run_voice(segments=cues,output_dir=str(work),project_temp_dir=str(work/"tts"),
+            voice_name=name,voice_speed=float(opts["speed"]),target_language=opts.get("target","vi"),
+            timing_sync_mode=opts.get("sync","off"),on_progress=progress)
+        target = output_path(job, "03-giong-dich.wav")
+        shutil.copyfile(result["voice_track"],target)
+        return {"path":str(target), "voiceSettings":dict(name=name, speed=opts["speed"], target=opts.get("target","vi"))}
+    else:
+        raise ValueError("Tác vụ không hợp lệ")
+    if not cues:
+        raise ValueError("Không tìm thấy câu nào.")
+    return {"cues":cues}
+
+
+if __name__=="__main__":
+    if sys.argv[1]=="--voices":
+        print(json.dumps(voice_catalog()))
+        sys.exit(0)
+    target = Path(sys.argv[1])
+    try:
+        request = json.load(sys.stdin)
+        result = run(request,target.parent)
+    except Exception as exc:
+        detail = str(exc)
+        secret = globals().get("request",{}).get("options",{}).get("key","").strip()
+        if secret:
+            detail = detail.replace(secret,"***")
+        result = {"error":detail[:500] or type(exc).__name__}
+    target.write_text(json.dumps(result,ensure_ascii=False),encoding="utf8")

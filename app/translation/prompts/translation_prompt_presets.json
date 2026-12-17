@@ -1,0 +1,129 @@
+[
+  {
+    "id": "general_default",
+    "name": "General / Standard Subtitles",
+    "description": "Balanced standard subtitle translation prompt for general videos.",
+    "languages": [
+      "all"
+    ],
+    "file": "general_default.md",
+    "labelVi": "Phụ đề chung / tiêu chuẩn",
+    "hintVi": "Prompt dịch phụ đề tiêu chuẩn, cân bằng cho video thông thường."
+  },
+  {
+    "id": "zh_urban",
+    "name": "Chinese → Vietnamese: Urban / Modern / Workplace",
+    "description": "Workplace hierarchy (sếp, tổng tài, quản lý), family, modern romance. Avoids wuxia diction.",
+    "languages": [
+      "zh",
+      "zh-Hans",
+      "zh-Hant"
+    ],
+    "file": "zh_urban.md",
+    "labelVi": "Trung · Đô thị / Hiện đại / Công sở",
+    "hintVi": "Thứ bậc công sở (sếp, tổng tài, quản lý), gia đình và tình cảm hiện đại. Tránh từ ngữ võ hiệp."
+  },
+  {
+    "id": "zh_wuxia_xianxia",
+    "name": "Chinese → Vietnamese: Wuxia / Xianxia / Historical",
+    "description": "Martial arts & cultivation terminology (giang hồ, sư phụ, chưởng môn, tại hạ, đan điền, linh khí).",
+    "languages": [
+      "zh",
+      "zh-Hans",
+      "zh-Hant"
+    ],
+    "file": "zh_wuxia_xianxia.md",
+    "labelVi": "Trung · Võ hiệp / Tiên hiệp / Cổ trang",
+    "hintVi": "Thuật ngữ võ thuật và tu luyện (giang hồ, sư phụ, chưởng môn, tại hạ, đan điền, linh khí)."
+  },
+  {
+    "id": "zh_short_drama",
+    "name": "Chinese → Vietnamese: Short Drama / Douyin / Comedy",
+    "description": "Fast-paced punchy dialogue, dramatic turns, high-impact reactions, concise subtitle cues.",
+    "languages": [
+      "zh",
+      "zh-Hans",
+      "zh-Hant"
+    ],
+    "file": "zh_short_drama.md",
+    "labelVi": "Trung · Phim ngắn / Douyin / Hài",
+    "hintVi": "Hội thoại nhanh, dứt khoát, chuyển biến kịch tính, phản ứng mạnh và câu phụ đề ngắn gọn."
+  },
+  {
+    "id": "ja_anime_school",
+    "name": "Japanese → Vietnamese: Anime / School / Slice of Life",
+    "description": "Romaji names (Tanaka Taro, NO Hán-Việt), honorifics (~san, ~kun, ~chan, ~senpai, ~sensei), polite keigo.",
+    "languages": [
+      "ja"
+    ],
+    "file": "ja_anime_school.md",
+    "labelVi": "Nhật · Anime / Học đường / Đời thường",
+    "hintVi": "Tên Romaji (Tanaka Taro, không Hán-Việt), hậu tố kính ngữ (~san, ~kun, ~chan, ~senpai, ~sensei) và keigo lịch sự."
+  },
+  {
+    "id": "ja_isekai_fantasy",
+    "name": "Japanese → Vietnamese: Isekai / Fantasy / Action",
+    "description": "Romaji names, fantasy adventure terms (dũng giả, ma vương, guild mạo hiểm giả, chiêu thức kỹ năng).",
+    "languages": [
+      "ja"
+    ],
+    "file": "ja_isekai_fantasy.md",
+    "labelVi": "Nhật · Isekai / Fantasy / Hành động",
+    "hintVi": "Tên Romaji và thuật ngữ phiêu lưu fantasy (dũng giả, ma vương, guild mạo hiểm giả, chiêu thức kỹ năng)."
+  },
+  {
+    "id": "ko_drama_modern",
+    "name": "Korean → Vietnamese: K-Drama / Modern / Romance",
+    "description": "Latin/Romaji names (Kim Soo-hyun, NO Hán-Việt), formal 존댓말 (kính ngữ + ạ) vs casual 반말, sunbae/oppa/unnie.",
+    "languages": [
+      "ko"
+    ],
+    "file": "ko_drama_modern.md",
+    "labelVi": "Hàn · K-Drama / Hiện đại / Lãng mạn",
+    "hintVi": "Tên Latin/Romaji (Kim Soo-hyun, không Hán-Việt), kính ngữ trang trọng (kính ngữ + ạ) đối lập với cách nói thân mật, sunbae/oppa/unnie."
+  },
+  {
+    "id": "ko_hunter_manhwa",
+    "name": "Korean → Vietnamese: Hunter / Dungeon / Manhwa",
+    "description": "Action RPG terms (thợ săn, hầm ngục, cổng gate, người thức tỉnh, bang hội guild, chỉ số status).",
+    "languages": [
+      "ko"
+    ],
+    "file": "ko_hunter_manhwa.md",
+    "labelVi": "Hàn · Hunter / Hầm ngục / Manhwa",
+    "hintVi": "Thuật ngữ RPG hành động (thợ săn, hầm ngục, cổng gate, người thức tỉnh, bang hội guild, chỉ số status)."
+  },
+  {
+    "id": "en_vlog_social",
+    "name": "English → Vietnamese: Vlog / Social Media / TikTok",
+    "description": "Engaging creator voice (mình - các bạn), conversational, punchy, concise phrasing for video.",
+    "languages": [
+      "en"
+    ],
+    "file": "en_vlog_social.md",
+    "labelVi": "Anh · Vlog / Mạng xã hội / TikTok",
+    "hintVi": "Giọng người sáng tạo thu hút (mình - các bạn), tự nhiên, dứt khoát và ngắn gọn cho video."
+  },
+  {
+    "id": "en_movie_casual",
+    "name": "English → Vietnamese: Movies / Casual Dialogue",
+    "description": "Dynamic natural address forms for I/You depending on character age, rank, and intimacy.",
+    "languages": [
+      "en"
+    ],
+    "file": "en_movie_casual.md",
+    "labelVi": "Anh · Phim / Hội thoại đời thường",
+    "hintVi": "Cách xưng hô I/You tự nhiên, linh hoạt theo tuổi, địa vị và mức độ thân mật của nhân vật."
+  },
+  {
+    "id": "en_documentary_business",
+    "name": "English → Vietnamese: Documentary / Tech / Business",
+    "description": "Formal, authoritative, precise terminology, neutral address (tôi - quý vị / các bạn), objective tone.",
+    "languages": [
+      "en"
+    ],
+    "file": "en_documentary_business.md",
+    "labelVi": "Anh · Tài liệu / Công nghệ / Kinh doanh",
+    "hintVi": "Thuật ngữ trang trọng, chính xác, có tính thẩm quyền; xưng hô trung tính (tôi - quý vị / các bạn), giọng khách quan."
+  }
+]
