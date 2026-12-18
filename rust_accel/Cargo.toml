@@ -9,8 +9,8 @@ name = "capcap_rust_accel"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.22", features = ["extension-module", "generate-import-lib"] }
-numpy = "0.22"
+pyo3 = { version = "0.26", features = ["extension-module", "generate-import-lib"] }
+numpy = "0.26"
 realfft = "3.4"
 
 [profile.release]

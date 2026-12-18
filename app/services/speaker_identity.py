@@ -91,6 +91,16 @@ def suggest_by_voice(samples, series):
     return results
 
 
+def interval_index(rows):
+    try:
+        from capcap_rust_accel import SubtitleIndex
+    except ImportError:
+        return None
+    if not hasattr(SubtitleIndex, "best_turns"):
+        return None
+    return SubtitleIndex(list(rows))
+
+
 def clean_intervals(cues):
     """Map timeline cues to original media, then remove cross-speaker overlaps."""
     from services.character_workspace import speaker_of
@@ -108,6 +118,7 @@ def clean_intervals(cues):
             continue
         if math.isfinite(start + end) and 0 <= start < end:
             spans.append((start, end, speaker))
+    index = interval_index((a, b) for a, b, _ in spans)
     grouped = defaultdict(list)
     for start, end, speaker in spans:
         grouped[speaker].append((start, end))
@@ -122,7 +133,8 @@ def clean_intervals(cues):
         clean = []
         for start, end in merged:
             pieces = [(start, end)]
-            for other_start, other_end, other in spans:
+            candidates = spans if index is None else (spans[i] for i in index.overlapping(start, end))
+            for other_start, other_end, other in candidates:
                 if other == speaker or other_end <= start or other_start >= end:
                     continue
                 pieces = [(a, min(b, other_start)) for a, b in pieces if a < other_start] + [

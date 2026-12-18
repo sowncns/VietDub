@@ -263,3 +263,17 @@ class RustPipelineTests(unittest.TestCase):
             actual = query(t)
             with patch.object(visibility,"active_layers",None):
                 self.assertEqual(actual,query(t))
+
+
+def test_stroke_mask_layout_parity():
+    if not ocr.OcrFrames:
+        raise unittest.SkipTest("Requires the Rust OCR extension")
+    from capcap_rust_accel import stroke_mask
+    rng = np.random.default_rng(91)
+    hsv = rng.integers(0, 256, (48, 160, 3), dtype=np.uint8)
+    top = rng.integers(0, 256, (48, 160), dtype=np.uint8)
+    h, s, v = hsv.transpose(2, 0, 1)
+    expected = ((v >= 165) & (s <= 65) & (top >= 48)) | (
+        (h >= 15) & (h <= 42) & (s >= 40) & (v >= 135) & (top >= 36))
+    for step in (1, 2, -1):
+        np.testing.assert_array_equal(stroke_mask(hsv[:, ::step], top[:, ::step]), expected[:, ::step])

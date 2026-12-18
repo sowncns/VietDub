@@ -44,7 +44,7 @@ fn downmix<'py>(
                 .map(|s| s.iter().sum::<f32>() / channels as f32),
         );
     }
-    Ok(out.into_pyarray_bound(py))
+    Ok(out.into_pyarray(py))
 }
 
 // Zero-phase, zero-padded polyphase filtering using the same taps as SciPy.
@@ -91,5 +91,5 @@ fn resample_fir<'py>(
         }
         out.push(v);
     }
-    Ok(out.into_pyarray_bound(py))
+    Ok(out.into_pyarray(py))
 }

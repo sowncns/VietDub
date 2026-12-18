@@ -65,3 +65,6 @@ feedback/*
 /rapidocr/models/
 .env
 /.env
+
+/app/capcap_rust_accel*.so
+/app/capcap_rust_accel*.pyd

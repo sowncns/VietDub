@@ -123,7 +123,7 @@ fn queue_indices(
 #[pyfunction]
 fn save_compact(py: Python<'_>, path: PathBuf, nonce: u128, data: String) -> PyResult<()> {
     use std::io::Write;
-    py.allow_threads(move || -> std::io::Result<()> {
+    py.detach(move || -> std::io::Result<()> {
         let tmp = path.with_file_name(format!(".project-{nonce:032x}.tmp"));
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -154,7 +154,7 @@ fn visual_cache_valid(
     mtime_ns: u128,
     thumbnails: Vec<PathBuf>,
 ) -> bool {
-    py.allow_threads(move || {
+    py.detach(move || {
         let Ok(meta) = fs::metadata(source) else {
             return false;
         };
@@ -171,7 +171,7 @@ fn visual_cache_valid(
 
 #[pyfunction]
 fn read_project(py: Python<'_>, path: PathBuf) -> PyResult<String> {
-    Ok(py.allow_threads(move || fs::read_to_string(path))?)
+    Ok(py.detach(move || fs::read_to_string(path))?)
 }
 
 // Python owns the temporary file, fsync and atomic rename. Convert line
@@ -185,16 +185,16 @@ fn project_bytes<'py>(py: Python<'py>, compact: String, pretty: bool) -> Bound<'
     };
     #[cfg(windows)]
     let s = if pretty {
-        py.allow_threads(move || s.replace('\n', "\r\n"))
+        py.detach(move || s.replace('\n', "\r\n"))
     } else {
         s
     };
-    PyBytes::new_bound(py, s.as_bytes())
+    PyBytes::new(py, s.as_bytes())
 }
 
 #[pyfunction]
 fn stale_previews(py: Python<'_>, root: PathBuf) -> PyResult<Vec<PathBuf>> {
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut files = Vec::new();
         for entry in fs::read_dir(root)? {
             let entry = entry?;

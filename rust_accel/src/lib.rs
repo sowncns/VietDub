@@ -94,7 +94,7 @@ fn mdx_transform<'py>(
             }
         }
     }
-    Ok(out.into_pyarray_bound(py))
+    Ok(out.into_pyarray(py))
 }
 
 #[pyfunction]
@@ -110,15 +110,21 @@ fn stroke_mask<'py>(
         return Err(PyValueError::new_err("Invalid HSV shape"));
     }
     let mut mask = Array2::<bool>::default((h, w));
-    for ((i, j), p) in mask.indexed_iter_mut() {
-        let hue = a[[i, j, 0]];
-        let sat = a[[i, j, 1]];
-        let v = a[[i, j, 2]];
-        let d = b[[i, j]];
-        *p = (v >= 165 && sat <= 65 && d >= 48)
-            || ((15..=42).contains(&hue) && sat >= 40 && v >= 135 && d >= 36);
+    // Linear access lets LLVM vectorize the common OpenCV contiguous layout.
+    let stroke = |hue: u8, sat: u8, v: u8, d: u8| {
+        ((v >= 165) & (sat <= 65) & (d >= 48))
+            | ((15..=42).contains(&hue) & (sat >= 40) & (v >= 135) & (d >= 36))
+    };
+    if let (Some(pixels), Some(top), Some(out)) = (a.as_slice(), b.as_slice(), mask.as_slice_mut()) {
+        for ((pixel, &d), dest) in pixels.chunks_exact(3).zip(top).zip(out) {
+            *dest = stroke(pixel[0], pixel[1], pixel[2], d);
+        }
+    } else {
+        for ((i, j), p) in mask.indexed_iter_mut() {
+            *p = stroke(a[[i, j, 0]], a[[i, j, 1]], a[[i, j, 2]], b[[i, j]]);
+        }
     }
-    Ok(mask.into_pyarray_bound(py))
+    Ok(mask.into_pyarray(py))
 }
 
 #[pyfunction]
@@ -197,7 +203,7 @@ fn clean_asr_segments<'py>(
     py: Python<'py>,
     segments: &Bound<'py, PyList>,
 ) -> PyResult<Bound<'py, PyList>> {
-    let out = PyList::empty_bound(py);
+    let out = PyList::empty(py);
     for item in segments.iter() {
         if let Ok(dict) = item.downcast::<PyDict>() {
             let text_opt: Option<String> = dict

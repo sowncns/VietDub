@@ -34,7 +34,7 @@ fn render_srt(
     gap: f64,
     rounded: bool,
 ) -> PyResult<String> {
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut s = String::new();
         for (i, (start, end, text)) in rows.iter().enumerate() {
             let mut last = *end;
@@ -128,7 +128,7 @@ fn parse_stamp(s: &str) -> Option<(f64, String)> {
 
 #[pyfunction]
 fn ass_cues(py: Python<'_>, content: String) -> Option<Vec<AssCue>> {
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut cues = Vec::new();
         let mut last = Vec::<f64>::new();
         for block in content.trim().split("\n\n") {

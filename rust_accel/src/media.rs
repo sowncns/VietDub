@@ -155,12 +155,12 @@ fn run_ffmpeg(
     py: Python<'_>,
     args: Vec<String>,
     duration: f64,
-    callback: Option<PyObject>,
+    callback: Option<Py<PyAny>>,
 ) -> PyResult<(i32, String, String)> {
     if args.is_empty() {
         return Err(PyValueError::new_err("Missing FFmpeg command"));
     }
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut command = Command::new(&args[0]);
         command
             .args(&args[1..])
@@ -229,7 +229,7 @@ fn run_ffmpeg(
                 "Encoding video: {pct}% ({} / {total}){suffix}",
                 hms(seconds)
             );
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 let _ = callback.call1(py, (pct, msg));
             });
         }

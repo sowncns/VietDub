@@ -18,10 +18,12 @@ def package(build, output):
     entries = [f for f in ElementTree.parse(qrc).iter("file") if f.text.endswith(".qml")]
     if not entries or any(f.get("empty") != "true" for f in entries):
         raise ValueError("QML source is still embedded")
+    subprocess.run([sys.executable, str(ROOT/"desktop_ui/build_accel.py"), str(build/"native/app")], check=True)
     subprocess.run([sys.executable, str(ROOT/"desktop_ui/compile_worker.py"), str(build)], check=True)
     binaries = ("capcap_ui.exe", "studio_edits.dll") if sys.platform == "win32" else ("capcap_ui", "libstudio_edits.so")
     files = {name: build/name for name in binaries}
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    files["app/capcap_rust_accel"+suffix] = build/"native/app"/("capcap_rust_accel"+suffix)
     modules = [ROOT/"desktop_ui/worker.py", *sorted((ROOT/"app").rglob("*.py")),
                ROOT/"app/translation/_studio_prompts.py"]
     for module in modules:

@@ -52,12 +52,13 @@ def compute_subtitle_fingerprint(image: np.ndarray | None) -> np.ndarray:
 
     if small.ndim == 3 and small.shape[2] >= 3:
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        hue, sat, val = cv2.split(hsv)
+        val = cv2.extractChannel(hsv, 2)
         ry = max(2, gh // 4)
         tophat = cv2.morphologyEx(val, cv2.MORPH_TOPHAT, _vertical_kernel(2 * ry + 1))
         if hasattr(_rust_mod, "stroke_mask"):
             mask = _rust_mod.stroke_mask(hsv, tophat)
         else:
+            hue, sat = hsv[:, :, 0], hsv[:, :, 1]
             white_strokes = (val >= 165) & (sat <= 65) & (tophat >= 48)
             yellow_strokes = (hue >= 15) & (hue <= 42) & (sat >= 40) & (val >= 135) & (tophat >= 36)
             mask = white_strokes | yellow_strokes

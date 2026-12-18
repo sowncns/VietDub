@@ -69,7 +69,7 @@ impl OcrFrames {
         if args.is_empty() || size == 0 || size > 512 * 1024 * 1024 {
             return Err(PyValueError::new_err("invalid OCR frame"));
         }
-        let child = py.allow_threads(move || {
+        let child = py.detach(move || {
             let mut cmd = Command::new(&args[0]);
             #[cfg(windows)]
             {
@@ -92,7 +92,7 @@ impl OcrFrames {
             return Ok(None);
         };
         let size = self.size;
-        let frame = py.allow_threads(move || -> io::Result<_> {
+        let frame = py.detach(move || -> io::Result<_> {
             let mut data = vec![0u8; size];
             match pipe.read_exact(&mut data) {
                 Ok(()) => Ok(Some(data)),
@@ -100,10 +100,10 @@ impl OcrFrames {
                 Err(e) => Err(e),
             }
         })?;
-        Ok(frame.map(|v| v.into_pyarray_bound(py)))
+        Ok(frame.map(|v| v.into_pyarray(py)))
     }
     fn close(&mut self, py: Python<'_>) {
-        py.allow_threads(|| self.stop())
+        py.detach(|| self.stop())
     }
 }
 
@@ -210,7 +210,7 @@ type Cue = (String, f64, f64, i64, Option<f64>, bool);
 type Group = (usize, usize, f64, i64, Option<f64>, bool);
 #[pyfunction]
 fn ocr_merge(py: Python<'_>, rows: Vec<Cue>, gap: f64) -> PyResult<Vec<Group>> {
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut groups: Vec<Group> = Vec::new();
         for (i, (text, start, end, count, score, meta)) in rows.iter().enumerate() {
             if text.is_empty() {

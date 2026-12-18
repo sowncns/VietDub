@@ -21,7 +21,7 @@ fn map_cue_times(
     mut times: Vec<f64>,
     spans: Vec<(f64, f64, f64, f64, f64)>,
 ) -> Vec<f64> {
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut shift = 0.0;
         let offsets: Vec<_> = spans
             .iter()
@@ -46,7 +46,7 @@ fn map_cue_times(
 /// and Unicode are unchanged. Only add whitespace outside quoted strings.
 #[pyfunction]
 pub(crate) fn indent_project_json(py: Python<'_>, compact: String) -> String {
-    py.allow_threads(move || {
+    py.detach(move || {
         let mut out = String::with_capacity(compact.len());
         let mut depth = 0usize;
         let mut quoted = false;
@@ -284,5 +284,42 @@ impl SubtitleIndex {
             .collect();
         ids.sort_unstable();
         ids
+    }
+    // Half-open intervals. Original order breaks ties in speaker attribution.
+    fn overlapping(&self, start: f64, end: f64) -> Vec<usize> {
+        let mut ids: Vec<_> = self
+            .candidates(start, end)
+            .iter()
+            .filter_map(|&(_, b, i)| (b > start).then_some(i))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn best_turns(&self, py: Python<'_>, cues: Vec<(f64, f64)>) -> Vec<Option<usize>> {
+        py.detach(|| {
+            cues.into_iter()
+                .map(|(start, end)| {
+                    let mut best = None;
+                    let mut score = 0.;
+                    for &(a, b, i) in self.candidates(start, end) {
+                        let overlap = b.min(end) - a.max(start);
+                        if overlap > score || (overlap == score && Some(i) < best) {
+                            best = Some(i);
+                            score = overlap;
+                        }
+                    }
+                    best
+                })
+                .collect()
+        })
+    }
+}
+
+impl SubtitleIndex {
+    fn candidates(&self, start: f64, end: f64) -> &[(f64, f64, usize)] {
+        let right = self.rows.partition_point(|r| r.0 < end);
+        let left = self.max_ends[..right].partition_point(|&b| b <= start);
+        &self.rows[left..right]
     }
 }

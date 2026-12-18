@@ -74,6 +74,14 @@ def voice_catalog():
 
 
 def assign_speakers(cues, turns):
+    from services.speaker_identity import interval_index
+    index = interval_index((t["start"], t["end"]) for t in turns)
+    if index is not None:
+        matches = index.best_turns([(c["start"], c["end"]) for c in cues])
+        for cue, match in zip(cues, matches):
+            if match is not None:
+                cue["speaker"] = turns[match]["speaker"]
+        return cues
     for cue in cues:
         def overlap(turn):
             return min(cue["end"],turn["end"])-max(cue["start"],turn["start"])

@@ -111,3 +111,12 @@ Chỉ chuyển current.json sau khi bản mới báo sẵn sàng. Nếu bản đ
 Khi mở ứng dụng, worker kiểm tra RapidOCR, SenseVoice, Nemotron, ERes2Net, Piper tiếng Việt và tiếng Anh, VieNeu. Studio chỉ tải các gói thiếu. Thanh tiến độ tổng chia đều theo gói, phần trăm bên tên gói là tiến độ của gói hiện tại. Chọn Thử lại để kiểm tra lại sau lỗi hoặc Để sau để dùng các tài nguyên đã cài. Whisper, CUDA và OmniVoice vẫn là tùy chọn.
 
 Để tạo bản thử Linux x64, dùng môi trường Python sạch có đầy đủ thư viện chạy ứng dụng, PySide6 trùng phiên bản Qt của bản build và FFmpeg, FFprobe trong PATH. Chạy `bash desktop_ui/package_linux.sh /duong/dan/VietDub-1.0.3-linux-x64.zip /thu/muc/dich` với thư mục đích chưa chứa bản cùng tên. Giải nén ZIP có đuôi -portable.zip vào thư mục có quyền ghi rồi chạy `./VietDub`. Dùng ZIP nhỏ không có đuôi -portable cho Admin cập nhật. Bản thử yêu cầu Linux x64 tương thích với glibc và thư viện hệ thống trên máy build.
+
+### Rust acceleration
+
+Run `python desktop_ui/build_accel.py` with the worker's Python environment
+after installing NumPy and the host Rust toolchain. On Windows use the native
+MSVC Rust toolchain for CPython, independently of Qt's MinGW timeline DLL.
+The script builds a Release extension in `app/`. Rebuild when changing Python
+versions. Source runs retain the Python fallback. The protected update packager
+always builds and checks its own copy in the staging directory.

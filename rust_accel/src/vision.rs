@@ -45,7 +45,7 @@ fn dim_ocr<'py>(
     if (active < 20 && ratio < 0.00005) || ratio > 0.50 {
         return Ok(None);
     }
-    Ok(Some(dst.into_pyarray_bound(py)))
+    Ok(Some(dst.into_pyarray(py)))
 }
 
 // Four-neighbor Laplacian with OpenCV BORDER_REFLECT_101. Accumulate integer
@@ -116,7 +116,7 @@ fn subtitle_bands(
     {
         return Err(PyValueError::new_err("invalid subtitle geometry"));
     }
-    Ok(py.allow_threads(move || {
+    Ok(py.detach(move || {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut frames = HashSet::new();
