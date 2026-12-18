@@ -18,7 +18,10 @@ set_target_properties(studio_edits PROPERTIES IMPORTED_IMPLIB "${edit_object}" I
 add_dependencies(studio_edits build_edits)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Concurrent Multimedia)
-find_package(Qt6 6.5 REQUIRED COMPONENTS QmlPrivate)
+# Qt 6.9+ ships QmlPrivate as its own package; 6.8 includes it in Qml.
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.9)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS QmlPrivate)
+endif()
 
 qt_standard_project_setup(REQUIRES 6.5)
 qt_add_executable(capcap_ui main.cpp projects.cpp projects.h)

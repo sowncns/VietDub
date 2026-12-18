@@ -88,6 +88,8 @@ jobs:
           target: desktop
           arch: linux_gcc_64
           modules: qtmultimedia
+          # Keep the Python chosen above; the action would install its own.
+          setup-python: false
       - name: Install build tools
         run: python -m pip install -r desktop_ui/requirements-build.txt numpy ninja
       - name: Build
@@ -136,6 +138,8 @@ jobs:
           target: desktop
           arch: win64_mingw
           modules: qtmultimedia
+          # Keep the Python chosen above; the action would install its own.
+          setup-python: false
           tools: "tools_mingw1310,qt.tools.win64_mingw1310"
       - name: Put Qt's MinGW first in PATH
         run: |
