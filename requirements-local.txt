@@ -10,6 +10,7 @@ faster-whisper
 # allows older 4.x releases, which may not support the bundled CUDA pack.
 ctranslate2>=4.6.3,<5
 vietnormalizer
+sea-g2p==0.11.0
 piper-tts
 onnxruntime-gpu==1.20.2
 scipy

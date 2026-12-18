@@ -131,7 +131,7 @@ class TestVoiceCatalogElevenLabs(unittest.TestCase):
 
         result = self.service.load_catalog(allow_elevenlabs_network=False)
 
-        mock_read_cache.assert_called_once_with("cached_key")
+        mock_read_cache.assert_called_once_with("cached_key", allow_expired=True)
         mock_fetch.assert_not_called()
         eleven_ids = [v.get("id") for v in result if str(v.get("id", "")).startswith("elevenlabs:")]
         self.assertEqual(eleven_ids, ["elevenlabs:voice_1", "elevenlabs:voice_2"])

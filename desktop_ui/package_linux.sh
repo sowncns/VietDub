@@ -22,6 +22,8 @@ rsync -rt "${filters[@]}" --exclude=sitecustomize.py --exclude=site-packages --e
 mkdir -p "$dest/.venv/lib/$version/dist-packages"
 printf '../site-packages\n' > "$dest/.venv/lib/$version/dist-packages/studio.pth"
 rsync -rtp "${filters[@]}" ".venv/lib/$version/site-packages/" "$dest/.venv/lib/$version/site-packages/"
+# Verify the packaged native extension and pronunciation database together.
+"$dest/.venv/bin/python" -I -c 'from sea_g2p.g2p import G2P; G2P("vi").convert("xin chào")'
 rsync -rt "${filters[@]}" assets "$dest/"
 cp LICENSE THIRD_PARTY_LICENSES.md "$dest/"
 cp bin/silero_vad.onnx "$dest/bin/"

@@ -18,7 +18,7 @@ class TestMetadataProbe(unittest.TestCase):
         with patch.object(ocr_processor.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1651.2\n", "")) as run, patch.object(ocr_processor, "_open_video") as open_video:
             self.assertEqual(ocr_processor._probe_video_duration("movie.mp4"), 1651.2)
         command = run.call_args.args[0]
-        self.assertTrue(command[0].endswith("ffprobe.exe"))
+        self.assertEqual(Path(command[0]).name, "ffprobe.exe" if os.name == "nt" else "ffprobe")
         self.assertIn("format=duration", command)
         self.assertNotIn("null", command)
         self.assertEqual(run.call_args.kwargs["timeout"], 10)
