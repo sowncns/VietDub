@@ -98,6 +98,7 @@ def _enable_reusable_detector_preprocess(engine):
 MAX_CROP_WIDTH = 960
 EMPTY_TOLERANCE = 2
 EXACT_HASH_THRESHOLD = float(os.getenv("OCR_HASH_THRESHOLD", "0.10"))
+_MAX_EXACT_CROP_BYTES = 2 * 1024 * 1024
 _OCR_MODEL_SETS = (
     (
         "PP-OCRv4",
@@ -626,6 +627,51 @@ def _hamming_distance(h1, h2):
     except ImportError:
         from app.native_accel import hamming_distance
     return hamming_distance(h1, h2)
+
+
+class _OcrSampleGate:
+    """Reuse one exact BGR crop before the existing stroke/blank checks."""
+
+    def __init__(self, profiling):
+        self.profiling = profiling
+        self.stroke_reference = None
+        self.last_pixels = None
+        self.last_shape = None
+        self.repeat_kind = None
+        self.exact_repeats = 0
+
+    def classify(self, crop, pixels=None):
+        started = time.perf_counter()
+        if (EXACT_HASH_THRESHOLD > 0 and crop.dtype == np.uint8
+                and 0 < crop.nbytes <= _MAX_EXACT_CROP_BYTES):
+            # The Python FFmpeg reader already owns immutable packed bytes.
+            # Snapshot other crops without pinning the full decoded frame or
+            # retaining a buffer the OCR engine can mutate.
+            if pixels is None:
+                pixels = crop.tobytes()
+            if self.last_shape == crop.shape and self.last_pixels == pixels:
+                self.exact_repeats += 1
+                self.profiling["change_detection"] += time.perf_counter() - started
+                return self.repeat_kind
+        else:
+            pixels = None
+
+        stroke = _crop_hash(crop)
+        active = stroke is not None and np.count_nonzero(stroke) > 0
+        unchanged = (self.stroke_reference is not None
+                     and _hamming_distance(stroke, self.stroke_reference) < EXACT_HASH_THRESHOLD)
+        self.last_pixels = pixels if stroke is not None else None
+        self.last_shape = crop.shape if self.last_pixels is not None else None
+        self.repeat_kind = "repeat" if active else "empty_repeat"
+        self.profiling["change_detection"] += time.perf_counter() - started
+        if unchanged:
+            return self.repeat_kind
+
+        self.stroke_reference = stroke
+        started = time.perf_counter()
+        blank = _is_blank_region(crop)
+        self.profiling["blank_detection"] += time.perf_counter() - started
+        return "blank" if blank else "ocr"
 
 
 def _sanitize_ocr_line(text: str) -> str:
@@ -1403,8 +1449,9 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
             workers = min(windows_ocr_workers(), int(os.getenv("STUDIO_THREADS", "64")))
             print(f"[OCR] Windows OCR workers={workers}")
 
+        gate = _OcrSampleGate(profiling)
+
         def samples():
-            prev_hash = None
             read_count = 0
             pipe_info = None
             use_ffmpeg_pipe = (
@@ -1445,23 +1492,10 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                             break
                         read_count += 1
                         cropped = (buf if native else np.frombuffer(buf, dtype=np.uint8)).reshape((out_h, out_w, 3))
-                        change_started = time.perf_counter()
-                        cur_hash = _crop_hash(cropped)
-                        cur_active = int(np.count_nonzero(cur_hash)) if cur_hash is not None else 0
-                        unchanged = prev_hash is not None and _hamming_distance(cur_hash, prev_hash) < EXACT_HASH_THRESHOLD
-                        profiling["change_detection"] += time.perf_counter() - change_started
-
-                        if unchanged:
-                            yield timestamp, "repeat" if cur_active else "empty_repeat", None
-                            continue
-                        prev_hash = cur_hash
-                        blank_started = time.perf_counter()
-                        is_blank = _is_blank_region(cropped)
-                        profiling["blank_detection"] += time.perf_counter() - blank_started
-                        if is_blank:
-                            yield timestamp, "blank", None
-                        else:
-                            yield timestamp, "ocr", cropped if native or workers > 1 else cropped.copy()
+                        kind = gate.classify(cropped, None if native else buf)
+                        if kind == "ocr" and not native and workers == 1:
+                            cropped = cropped.copy()
+                        yield timestamp, kind, cropped if kind == "ocr" else None
                 finally:
                     if native:
                         proc.close()
@@ -1495,23 +1529,8 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 crop_started = time.perf_counter()
                 cropped = crop_subtitle_region(img, region=region)
                 profiling["crop_preprocess"] += time.perf_counter() - crop_started
-                change_started = time.perf_counter()
-                cur_hash = _crop_hash(cropped)
-                cur_active = int(np.count_nonzero(cur_hash)) if cur_hash is not None else 0
-                unchanged = prev_hash is not None and _hamming_distance(cur_hash, prev_hash) < EXACT_HASH_THRESHOLD
-                profiling["change_detection"] += time.perf_counter() - change_started
-
-                if unchanged:
-                    yield timestamp, "repeat" if cur_active else "empty_repeat", None
-                    continue
-                prev_hash = cur_hash
-                blank_started = time.perf_counter()
-                is_blank = _is_blank_region(cropped)
-                profiling["blank_detection"] += time.perf_counter() - blank_started
-                if is_blank:
-                    yield timestamp, "blank", None
-                else:
-                    yield timestamp, "ocr", cropped
+                kind = gate.classify(cropped)
+                yield timestamp, kind, cropped if kind == "ocr" else None
 
         for timestamp, kind, result in _ordered_ocr_frames(
             samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
@@ -1667,6 +1686,8 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
         "Frames: "
         f"sampled={sampled_frames}, OCR={ocr_count}, unchanged_skip={unchanged_skip_count}, blank_skip={blank_skip_count}"
     )
+    if gate.exact_repeats:
+        print(f"[OCR] Exact crop repeats: {gate.exact_repeats}")
     print(f"OCR inference: avg={inference_avg_ms:.0f}ms, p95={inference_p95_ms:.0f}ms")
     print(f"Frame decode/preprocess: avg={decode_preprocess_avg_ms:.0f}ms")
     print(f"Frame reader: {frame_reader.strategy or frame_reader.mode}")

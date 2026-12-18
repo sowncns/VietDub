@@ -1,3 +1,4 @@
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -137,6 +138,93 @@ class TestFrameReader(unittest.TestCase):
                         self.assertTrue(np.array_equal(actual, frame))
                 finally:
                     cap.release()
+
+
+class TestExactCropDedup(unittest.TestCase):
+    def test_transcription_parity_in_opencv_and_ffmpeg_readers(self):
+        blank = np.zeros((48, 144, 3), dtype=np.uint8)
+        first, second = blank.copy(), blank.copy()
+        for text, crop in (("A1", first), ("A8", second)):
+            cv2.putText(crop, text, (15, 36), cv2.FONT_HERSHEY_SIMPLEX, .95, (255, 255, 255), 2)
+        crops = [first] * 4 + [blank] * 4 + [second] + [blank] * 3
+
+        class Capture(FakeCapture):
+            def get(self, key):
+                return {cv2.CAP_PROP_FPS: 4, cv2.CAP_PROP_FRAME_COUNT: len(crops),
+                        cv2.CAP_PROP_FRAME_WIDTH: 192, cv2.CAP_PROP_FRAME_HEIGHT: 64}[key]
+
+            def read(self):
+                if self.position >= len(crops):
+                    return False, None
+                frame = np.full((64, 192, 3), self.position, dtype=np.uint8)
+                frame[8:56, 24:168] = crops[self.position]
+                self.position += 1
+                return True, frame
+
+            def release(self):
+                pass
+
+        def recognize(_engine, crop, **_):
+            if np.array_equal(crop, first):
+                text = "A1"
+            elif np.array_equal(crop, second):
+                text = "A8"
+            else:
+                self.fail("Unexpected OCR input")
+            lines = ocr_processor._LocatedLines()
+            lines.append(text)
+            lines.regions.append((text, .3, .6, .2, .3))
+            return lines, [.99]
+
+        def run(reader, limit):
+            proc = MagicMock()
+            proc.stdout = io.BytesIO(b"".join(c.tobytes() for c in crops))
+            regions = []
+            with (patch.dict(os.environ, OCR_SUBTITLE_RECT=".125,.125,.75,.75", CAPCAP_OCR_FFMPEG_PIPE="1"),
+                  patch.object(ocr_processor, "EXACT_HASH_THRESHOLD", .1),
+                  patch.object(ocr_processor, "_MAX_EXACT_CROP_BYTES", limit),
+                  patch.object(ocr_processor, "_open_video", return_value=Capture()),
+                  patch.object(cv2, "VideoCapture", Capture),
+                  patch.object(ocr_processor, "_iter_ffmpeg_cropped_frames",
+                               return_value=(proc, 144, 48, blank.nbytes)) as pipe,
+                  patch.object(ocr_processor, "ocr_frame", side_effect=recognize) as recognize_frame,
+                  patch.object(ocr_processor, "_crop_hash", wraps=ocr_processor._crop_hash) as fingerprint):
+                options = {"frame_read_mode": "sequential"} if reader == "opencv" else {}
+                cues = ocr_processor.transcribe_video_ocr(
+                    "synthetic.mp4", fps=4, ocr_engine=object(), language="en",
+                    on_regions=lambda ts, boxes: regions.append((ts, tuple(boxes))), **options)
+            self.assertEqual(pipe.call_count, int(reader == "ffmpeg"))
+            return cues, regions, recognize_frame.call_count, fingerprint.call_count
+
+        for reader in ("opencv", "ffmpeg"):
+            with self.subTest(reader=reader):
+                baseline = run(reader, 0)
+                optimized = run(reader, ocr_processor._MAX_EXACT_CROP_BYTES)
+                self.assertEqual(optimized[:3], baseline[:3])
+                cues, regions, calls, hashes = optimized
+                self.assertEqual([(c["text"], c["start"], c["end"]) for c in cues],
+                                 [("A1", 0., .875), ("A8", 1.875, 2.125)])
+                self.assertEqual([ts for ts, _ in regions], [0., .25, .5, .75, 2.])
+                self.assertEqual(calls, 2)
+                self.assertEqual((baseline[3], hashes), (12, 4))
+
+    def test_reuse_requires_identical_pixels_and_enabled_fingerprint_gate(self):
+        image = np.zeros((48, 144, 3), dtype=np.uint8)
+        cv2.putText(image, "A1", (15, 36), cv2.FONT_HERSHEY_SIMPLEX, .95, (255, 255, 255), 2)
+        profiling = {"change_detection": 0., "blank_detection": 0.}
+        gate = ocr_processor._OcrSampleGate(profiling)
+        with (patch.object(ocr_processor, "EXACT_HASH_THRESHOLD", .1),
+              patch.object(ocr_processor, "_crop_hash", wraps=ocr_processor._crop_hash) as fingerprint):
+            self.assertEqual(gate.classify(image), "ocr")
+            self.assertEqual(gate.classify(image), "repeat")
+            image[0, 0, 0] = 1
+            self.assertEqual(gate.classify(image), "repeat")  # Existing near-match, not exact reuse.
+            self.assertEqual(fingerprint.call_count, 2)
+            self.assertEqual(gate.exact_repeats, 1)
+        with patch.object(ocr_processor, "EXACT_HASH_THRESHOLD", 0.):
+            self.assertEqual(gate.classify(image), "ocr")
+            self.assertEqual(gate.classify(image), "ocr")
+            self.assertIsNone(gate.last_pixels)
 
 
 if __name__ == "__main__":
