@@ -15,6 +15,9 @@ from urllib.request import url2pathname
 CODE = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get("VIETDUB_WORKSPACE", CODE))
 BIN = ROOT / "bin/ffmpeg"
+if os.name == "nt" and (ROOT/"bin/cuda12_fw").is_dir():
+    _cuda_dir = os.add_dll_directory(str((ROOT/"bin/cuda12_fw").resolve()))
+    os.environ["PATH"] = str(ROOT/"bin/cuda12_fw")+os.pathsep+os.environ["PATH"]
 sys.path[:0] = [str(CODE/"app"), str(CODE)]
 
 
@@ -153,7 +156,21 @@ def subtitle_rows(job):
     return sorted((r for r in rows if track_id(r)==active),key=lambda r:r["begin"])
 
 
-def run_encoder(args, work, seconds):
+def run_encoder(args, work, seconds, feed=None):
+    if feed:
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                args, cwd=work, stdin=subprocess.PIPE, stderr=errors) as proc:
+            try:
+                with proc.stdin:
+                    feed(proc.stdin)
+            except BrokenPipeError:
+                pass
+            except BaseException:
+                proc.kill()
+                raise
+            status = proc.wait()
+            errors.seek(max(0,errors.tell()-8192))
+            return subprocess.CompletedProcess(args,status,stderr=errors.read())
     if seconds <= 0:
         with tempfile.TemporaryFile() as errors:
             result = subprocess.run(args, cwd=work, stderr=errors)
@@ -162,18 +179,24 @@ def run_encoder(args, work, seconds):
             return result
     command = [args[0], "-progress", "pipe:1", "-nostats", *args[1:]]
     last = 0
+    began = time.monotonic()
+    frame = 0
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
         command, cwd=work, stdout=subprocess.PIPE, stderr=errors
     ) as proc:
         for line in proc.stdout:
             key, _, value = line.strip().partition(b"=")
+            if key == b"frame" and value.strip().isdigit():
+                frame = int(value)
             if key != b"out_time_us" or not value.isdigit():
                 continue
             elapsed = int(value) / 1_000_000
             percent = min(99, int(100 * elapsed / seconds))
             if percent > last:
                 last = percent
-                progress(f"Xuất video · {percent}% · {elapsed:.1f} / {seconds:.1f} giây")
+                wall = max(.001,time.monotonic()-began)
+                eta = max(0,seconds-elapsed)*wall/max(.001,elapsed)
+                progress(f"Xuất video · {percent}% · {elapsed:.1f} / {seconds:.1f} giây · {frame/wall:.1f} FPS · còn khoảng {eta:.0f} giây")
         status = proc.wait()
         errors.seek(max(0, errors.tell() - 8192))
         return subprocess.CompletedProcess(command, status, stderr=errors.read())
@@ -191,24 +214,57 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
         w,h = h,w
     args = [FFMPEG,"-nostdin","-v","error","-n","-i",video]
     audio_only = job["task"] in ("audio","mixdown")
+    from app.output_geometry import resolve_output_dimensions
+    from app.video_layout import geometry, filter_chain
+    enhance = opts.get("enhance","standard") if not (clean or audio_only) else "standard"
+    ai = enhance in ("anime","general","temporal")
+    feed = None
+    aspect = opts.get("aspect","source")
+    custom = aspect in ("16:9","9:16","1:1","4:5") and not clean and not audio_only
+    edge = int(opts.get("height",0)) if not clean and not audio_only else 0
+    mode = "fill" if opts.get("fit")=="fill" else "fit"
+    if edge in (720,1080,1440,2160):
+        cw,ch = resolve_output_dimensions(w,h,edge,aspect if custom else "source",upscale=True)
+    elif custom:
+        rx,ry = map(int,aspect.split(":"))
+        cw,ch = max(2,2*int(h*rx/ry/2+.5)),h
+    else:
+        cw,ch = w,h
+    cw,ch = cw+cw%2,ch+ch%2
+    cfg = dict(background="blur" if opts.get("fit")=="blur" else "color",color="#000000")
+    ox,oy,dw,dh = geometry(cfg,cw,ch,w,h,mode)[1] if custom else (0,0,cw,ch)
     graph = []
     v,a = "0:V:0","0:a:0"
     clips = job.get("clips",[])
-    if clips and (not audio_only or has_audio):
+    if any(not 0 <= int(c["start"]) < int(c["end"]) for c in clips):
+        raise ValueError("Mốc cắt không hợp lệ")
+    if clips and ((not audio_only and not ai) or has_audio):
         parts = []
         for i,c in enumerate(clips):
             start,end = int(c["start"])/1000,int(c["end"])/1000
-            if not 0 <= start < end:
-                raise ValueError("Mốc cắt không hợp lệ")
-            if not audio_only:
+            if not audio_only and not ai:
                 graph.append(f"[0:V:0]trim={start}:{end},setpts=PTS-STARTPTS[v{i}]")
                 parts.append(f"[v{i}]")
             if has_audio:
                 graph.append(f"[0:a:0]atrim={start}:{end},asetpts=PTS-STARTPTS[a{i}]")
                 parts.append(f"[a{i}]")
-        graph.append("".join(parts)+f"concat=n={len(clips)}:v={int(not audio_only)}:a={int(has_audio)}"+("" if audio_only else "[cut]")+("[audio]" if has_audio else ""))
+        graph.append("".join(parts)+f"concat=n={len(clips)}:v={int(not audio_only and not ai)}:a={int(has_audio)}"+("" if audio_only or ai else "[cut]")+("[audio]" if has_audio else ""))
         v,a = "cut","audio"
     inputs = 1
+    if ai:
+        from services.studio_enhance import Restorer, pipe_video
+        restore = Restorer(ROOT, opts, progress)
+        scale = min(int(opts.get("aiScale") or 4),4,max(1,max(dw/w,dh/h)))
+        if scale < 1:
+            raise ValueError("Mức phóng đại không hợp lệ.")
+        size = (max(2,round(w*scale)),max(2,round(h*scale)))
+        def feed(sink):
+            pipe_video(FFMPEG,job,restore,size,progress,sink,float(probe["format"].get("duration") or 0))
+        args += ["-f","nut","-i","pipe:0"]
+        inputs = 2
+        offset = max(0,int(opts.get("position",0)))/1000 if job["task"] in ("preview","frame") else 0
+        graph.append(f"[1:v]setpts=PTS-STARTPTS+{offset}/TB[restored]")
+        v = "restored"
     layers = [] if clean or audio_only else sorted(job.get("layers",[]),key=lambda r: {0:3,3:2,4:3}.get(r["kind"],1))
     ws = job.get("workspace",{})
     hidden = {} if clean else ws.get("hiddenTracks",{})
@@ -221,12 +277,37 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
     if not clean and not audio_only and ws.get("mirror",opts.get("mirror")):
         graph.append(f"[{v}]hflip[mirror]")
         v = "mirror"
+    if not audio_only and not clean:
+        progress(f"Khung xuất {cw} × {ch} · {enhance}")
+        if enhance == "advanced":
+            strength = min(8,max(0,int(opts.get("denoise",2))))
+            if strength:
+                graph.append(f"[{v}]hqdn3d={strength}:{strength*.75}:0.01:0.01[denoised]")
+                v = "denoised"
+        if custom:
+            chain = filter_chain(cfg,cw,ch,*(size if ai else (w,h)),mode)
+        else:
+            chain = f"scale={cw}:{ch},setsar=1" if ai or (cw,ch)!=(w,h) else "null"
+        if enhance == "advanced" or ai:
+            import re
+            chain = re.sub(r"scale=(\d+):(\d+)",r"scale=\1:\2:flags=lanczos",chain)
+        if enhance == "advanced":
+            chain += ",unsharp=5:5:0.35:5:5:0"
+        # All restoration precedes privacy masks, logos and final-size captions.
+        graph.append(f"[{v}]{chain}[layout]")
+        v = "layout"
     windows = cover_windows(job) if any(r.get("coverSubtitles") for r in layers) else []
     for i,r in enumerate(layers):
         if hidden.get(str(track_id(r))) or not r["shown"] or (omit_text and r["kind"] in (0,4)):
             continue
-        x,y,bw,bh = [round(float(r[k])*dim) for k,dim in zip(("px","py","pw","ph"),(w,h,w,h))]
-        bw,bh = max(2,min(bw,w-x)),max(2,min(bh,h-y))
+        x,y = round(ox+float(r["px"])*dw),round(oy+float(r["py"])*dh)
+        bw,bh = max(2,round(float(r["pw"])*dw)),max(2,round(float(r["ph"])*dh))
+        if r["kind"] in (1,2):
+            right,bottom = min(cw,x+bw),min(ch,y+bh)
+            x,y = max(0,x),max(0,y)
+            bw,bh = right-x,bottom-y
+            if bw < 2 or bh < 2:
+                continue
         start,end = int(r["begin"])/1000,int(r["finish"])/1000
         when = f"enable='gte(t,{start})*lt(t,{end})'"
         power = min(1,max(0,int(r["strength"])/100))
@@ -245,13 +326,14 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
         if r["kind"] in (0,4):
             (work/f"sub{i}.txt").write_text(r["caption"],encoding="utf8")
             font = "font.ttf" if r.get("bold",True) else "regular.ttf"
-            effect = (f"drawtext=fontfile='{font}':textfile=sub{i}.txt:expansion=none:fontsize={max(1,round(h*float(r['size'])/100))}"
-                      f":fontcolor={color}:borderw={2 if r.get('outline',True) else 0}:box={int(bool(r.get('backdrop')))}:boxcolor=black@0.65:x={x}+({bw}-text_w)/2:y={y}+({bh}-text_h)/2:{when}")
+            effect = (f"drawtext=fontfile='{font}':textfile=sub{i}.txt:expansion=none:fontsize={max(1,round(dh*float(r['size'])/100))}"
+                      f":fontcolor={color}:borderw={max(1,round(2*dh/h)) if r.get('outline',True) else 0}:box={int(bool(r.get('backdrop')))}:boxcolor=black@0.65:x={x}+({bw}-text_w)/2:y={y}+({bh}-text_h)/2:{when}")
             graph.append(f"[{v}]{effect}[out{i}]")
         elif r["kind"]==1:
             if not power:
                 continue
-            blur = f"pixelize=w={max(2,int(power*35))}:h={max(2,int(power*35))}" if r.get("pixelate") else f"gblur=sigma={power*48}:steps=3"
+            radius = max(2,min(bw,bh,round(power*35*dh/h)))
+            blur = f"pixelize=w={radius}:h={radius}" if r.get("pixelate") else f"gblur=sigma={min(1024,power*48*dh/h)}:steps=3"
             graph += [f"[{v}]split[base{i}][part{i}]",
                       f"[part{i}]crop={bw}:{bh}:{x}:{y},{blur}[blur{i}]",
                       f"[base{i}][blur{i}]overlay={x}:{y}:{when}[out{i}]"]
@@ -292,21 +374,6 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
             length = sum(c["end"]-c["start"] for c in clips)/1000 if clips else float(probe["format"]["duration"])
             graph.append("".join(tracks)+f"amix=inputs={len(tracks)}:duration=longest:normalize=0,atrim=duration={length}[mix]")
             a,has_audio = "mix",True
-    height = int(opts.get("height",0)) if not clean else 0
-    aspect = opts.get("aspect","source")
-    if not clean and not audio_only and aspect in ("16:9","9:16","1:1","4:5"):
-        from app.video_layout import filter_chain
-        x,y = map(int,aspect.split(":"))
-        ch = height if height in (720,1080,1440,2160) else h
-        cw = 2*round(ch*x/y/2)
-        mode = opts.get("fit")
-        chain = filter_chain(dict(background="blur" if mode=="blur" else "color",color="#000000"),
-                             cw,ch,w,h,"fill" if mode=="fill" else "fit")
-        graph.append(f"[{v}]{chain}[layout]")
-        v = "layout"
-    elif not audio_only and height in (720,1080,1440,2160):
-        graph.append(f"[{v}]scale=-2:{height}[scaled]")
-        v = "scaled"
     if graph:
         (work/"filters.txt").write_text(";\n".join(graph),encoding="utf8")
         args += ["-filter_complex_script","filters.txt"]
@@ -325,7 +392,15 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
     elif job["task"]=="frame":
         args += ["-frames:v","1","-an",str(output)]
     else:
-        args += ["-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
+        quality = {"small":23,"high":16,"balanced":18}.get(opts.get("compression"),18)
+        encoder = ["-c:v","libx264","-preset","veryfast","-crf",str(quality)]
+        if not clean and opts.get("encoder")=="nvenc":
+            encoder = ["-c:v","h264_nvenc","-preset","p5","-rc","vbr","-cq",str(quality),"-b:v","0"]
+            test = subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=s=256x256","-frames:v","1",
+                                   *encoder,"-f","null","-"],capture_output=True,timeout=12)
+            if test.returncode:
+                raise ValueError("NVENC không khả dụng. Chọn CPU (libx264) để xuất.")
+        args += encoder + ["-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
     if os.getenv("STUDIO_THREADS"):
         threads = os.environ["STUDIO_THREADS"]
         args[1:1] = ["-filter_threads", threads, "-filter_complex_threads", threads, "-threads", threads]
@@ -341,11 +416,11 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
                 seconds = float(duration)
     if seconds > 0:
         progress("Xuất video · 0%")
-    proc = run_encoder(args, work, seconds)
+    proc = run_encoder(args, work, seconds, feed)
     if proc.returncode and graph and b"Unrecognized option 'filter_complex_script'" in proc.stderr:
         # New FFmpeg versions use the generic file-backed option syntax.
         args[args.index("-filter_complex_script")] = "-/filter_complex"
-        proc = run_encoder(args, work, seconds)
+        proc = run_encoder(args, work, seconds, feed)
     if proc.returncode:
         raise RuntimeError(proc.stderr.decode(errors="replace")[-500:])
 
@@ -665,6 +740,13 @@ def resource_list(requested=None):
             "reason": reason,
             "url": item.get("open_url") or item.get("download_url") or "",
         })
+    from services.studio_enhance import resources
+    rows.extend(resources(ROOT))
+    if sys.platform == "linux":
+        from services import studio_cuda
+        from services.studio_enhance import nvidia_name, _probe_provider
+        if nvidia_name() and not _probe_provider("CUDAExecutionProvider"):
+            rows.append(studio_cuda.resource(ROOT))
     path, device = device_settings()
     reason = gpu_unavailable_reason(service)
     if requested is not None:
@@ -726,7 +808,14 @@ def download_resources(opts, *, startup=False):
             emit_resource(percent, message, "running", rid, info, index)
         try:
             emit_resource(-1, "Bắt đầu tải…", "running", rid, info, index)
-            service.download_resource(rid, progress_cb=report)
+            if rid == "cuda:studio-linux":
+                from services.studio_cuda import install
+                install(ROOT, report)
+            elif rid.startswith("upscale:"):
+                from services.studio_enhance import download
+                download(ROOT,rid.split(":")[1],report)
+            else:
+                service.download_resource(rid, progress_cb=report)
             if startup and not service.is_resource_installed(rid):
                 raise RuntimeError("Tải xong nhưng chưa tìm thấy dữ liệu hợp lệ.")
             downloaded.append({"id": rid, "name": info["name"]})
@@ -1210,6 +1299,7 @@ def run_task(job, work):
         suffix = {"frame":".png","audio":".wav","mixdown":".wav"}.get(task,".mp4")
         target = output_path(job, "04-video.mp4") if task == "export" else Path(str(stem)+suffix)
         result = work/("export"+suffix)
+        began = time.monotonic()
         render(job,work,result,clean=task=="audio")
         if not result.is_file():
             raise ValueError("Không có khung hình tại mốc đã chọn.")
@@ -1218,7 +1308,17 @@ def run_task(job, work):
         shutil.move(result,target)
         if task == "export":
             progress("Xuất video · 100%")
-        return {"path":str(target)}
+        response = {"path":str(target)}
+        if task == "preview":
+            elapsed = max(.001,time.monotonic()-began)
+            info = json.loads(subprocess.check_output([FFPROBE,"-v","error","-select_streams","v:0",
+                "-show_entries","stream=nb_frames,duration","-of","json",str(target)]))["streams"][0]
+            length = float(info.get("duration") or 0)
+            if length:
+                estimated = elapsed * (opts.get("duration",0)/1000) / length
+                response["message"] = f"Xem thử {length:.2f}s · {int(info.get('nb_frames',0))/elapsed:.1f} FPS · Ước tính xuất {estimated:.0f} giây"
+                progress(response["message"])
+        return response
     if task=="ocr":
         cues = scan_subtitles(job)
     elif task in ("stt","speakers"):
@@ -1274,7 +1374,8 @@ def run_task(job, work):
 def main():
     request = {}
     if sys.argv[1]=="--voices":
-        print(json.dumps(voice_catalog()))
+        from services.studio_enhance import devices
+        print(json.dumps(dict(voices=voice_catalog(), devices=devices(FFMPEG))))
         sys.exit(0)
     target = Path(sys.argv[1])
     try:
@@ -1292,6 +1393,8 @@ def main():
         finally:
             if monitor:
                 cache = monitor.finish()
+                if monitor.vram_peak:
+                    progress("Đỉnh VRAM toàn GPU (lấy mẫu)",monitor.vram_peak,"MiB")
                 for stage, peak in monitor.stages.items():
                     progress("RAM toàn tác vụ khi chạy", stage, "· Đỉnh lấy mẫu", peak, "MiB")
                 progress("Đỉnh RAM tác vụ", monitor.peak or "—", "MiB · Cache OCR/STT", cache, "MiB")

@@ -156,7 +156,7 @@ with TemporaryDirectory() as root:
         audio = window.findChild(QAudioOutput, "studioSound")
         devices = window.findChild(QObject, "outputDevices")
         audio.setMuted(True)
-        window.setProperty("project", {"sourceUrl": QUrl.fromLocalFile(str(source)),
+        window.setProperty("project", {"sourceUrl": QUrl.fromLocalFile(str(source)), "resolution":"640 × 360",
                            "name": source.stem, "video": str(source), "thumb": ""})
         def wait_until(condition):
             for _ in range(200):
@@ -361,6 +361,20 @@ with TemporaryDirectory() as root:
         window.editDialogue(False,0)
         assert len(store.saved)==4 and store.saved[0]["caption"]=="Chào Studio"
         jobs = window.findChild(QObject,"studioJobs")
+        store.calls = []
+        jobs.showTask("export")
+        resolution = jobs.property("resolutionIndex")
+        enhancement = jobs.property("enhancementIndex")
+        jobs.setProperty("resolutionIndex",4)
+        jobs.setProperty("enhancementIndex",2)
+        assert jobs.property("pixels")=="3840 × 2160", jobs.property("pixels")
+        jobs.submit("",True)
+        assert store.calls[-1][0]=="preview" and store.calls[-1][1]["height"]==2160
+        assert store.calls[-1][1]["enhance"]=="anime"
+        store.completed.emit(dict(_task="preview",message="OK"))
+        jobs.setProperty("resolutionIndex",resolution)
+        jobs.setProperty("enhancementIndex",enhancement)
+        print("Export pixels and preview configuration OK")
         for task in ("ocr","stt","translate","voice","summary","review","export","draft","mux","join","split","speakers","clone","dictionary","identity"):
             jobs.showTask(task)
             QTest.qWait(35)

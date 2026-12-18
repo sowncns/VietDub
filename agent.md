@@ -1,8 +1,15 @@
 # VietDub Studio — Kế hoạch cải thiện độ nét khi xuất 2K/4K
 
-Ghi ngày 18/12/2026. Chưa triển khai. Ưu tiên video hoạt hình Trung Quốc, cả ngang và dọc.
+Ghi ngày 18/12/2026. Đã triển khai bản thử nghiệm Linux CPU. Ưu tiên video hoạt hình Trung Quốc, cả ngang và dọc.
 
-## Hiện trạng
+## Trạng thái bản thử nghiệm
+
+- Trong Xuất video, chọn độ phân giải, tỉ lệ khung, chất lượng nén và chế độ tăng cường. Xem thử dùng cùng tùy chọn tại vị trí đang phát.
+- Vào Tài nguyên → Tăng nét để tải trọng số trực tiếp từ bản phát hành Real-ESRGAN v0.2.5.0. AI Anime và AI Anime đa khung hình dùng realesr-animevideov3. AI người thật dùng realesr-general-x4v3. Bản cập nhật yêu cầu môi trường Python có ONNX, ONNX Runtime và PyAV.
+- Các model có hệ số gốc ×4. Mức ×2 giới hạn kích thước ảnh trung gian sau suy luận. Chế độ đa khung hình thử nghiệm căn chỉnh khung trước bằng luồng quang học và trộn vùng tương đồng trước khi chạy model một ảnh. Không phải model phục hồi video được huấn luyện trên chuỗi khung hình.
+- Đã kiểm tra trên CPU Linux với nguồn tổng hợp. Còn cần đánh giá chất lượng trên phim thực tế và thử phần cứng Windows, CUDA, FP16, NVENC, AMD. Vulkan chưa được tích hợp.
+
+## Hiện trạng trước khi triển khai
 
 - `desktop_ui/qml/components/Jobs.qml` gửi lựa chọn độ phân giải dưới dạng chiều cao 720, 1080, 1440 hoặc 2160.
 - `desktop_ui/worker.py` trong `render()` vẽ phụ đề trước khi đổi kích thước, dùng FFmpeg scale hoặc `app/video_layout.py`, sau đó mã hóa H.264 bằng libx264, preset veryfast, CRF 18. Phóng to đơn thuần không phục hồi chi tiết đã mất.

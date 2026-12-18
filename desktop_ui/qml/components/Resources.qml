@@ -50,6 +50,7 @@ Dialog {
         {key: "speaker", title: "Phát hiện người nói", subtitle: "Phân vai và nhận diện giọng nói"},
         {key: "voice", title: "Giọng đọc và TTS", subtitle: "Giọng Piper, VieNeu và các model giọng đọc khác"},
         {key: "omnivoice", title: "OmniVoice", subtitle: "Model và runtime OmniVoice"},
+        {key: "upscale", title: "Tăng nét", subtitle: "Real-ESRGAN · tải khi cần xuất AI"},
         {key: "other", title: "Khác", subtitle: ""}
     ]
 
@@ -200,6 +201,8 @@ Dialog {
                 return
             }
             if (data._task !== "download_resource") return
+            if ((data.downloaded || []).some(item => item.id.startsWith("cuda:")))
+                downloadDialog.host.store.refreshVoices()
             downloadDialog.running = false
             downloadDialog.percent = -1
             const map = Object.assign({}, downloadDialog.progressMap)

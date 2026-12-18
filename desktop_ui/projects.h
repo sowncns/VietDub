@@ -9,6 +9,7 @@ class Projects : public QObject {
     Q_PROPERTY(QVariantList translationPresets READ translationPresets CONSTANT)
     Q_PROPERTY(QVariantList recent READ recent NOTIFY changed)
     Q_PROPERTY(QVariantMap catalog MEMBER catalog NOTIFY catalogChanged)
+    Q_PROPERTY(QVariantMap devices MEMBER devices NOTIFY catalogChanged)
     Q_PROPERTY(bool busy MEMBER pending NOTIFY busyChanged)
 public:
     QVariantList translationPresets() const;
@@ -39,7 +40,7 @@ signals:
     void progress(QString message);
     void resourceProgress(QVariantMap progress);
 private:
-    QVariantMap catalog;
+    QVariantMap catalog, devices;
     bool pending = false;
     QProcess *worker = nullptr;
     QVariantMap current;

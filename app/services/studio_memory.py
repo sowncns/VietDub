@@ -80,6 +80,7 @@ class Monitor:
         self.options = options
         self.limit = min(32768, max(64, int(options.get("cache", 1024))))
         self.stop = threading.Event()
+        self.vram_peak = 0
         self.peak = 0
         self.stages = {}
         self.active = set()
@@ -128,12 +129,13 @@ class Monitor:
                 if free < 1536 or (self.policy["mode"] == 4 and ram >= int(self.options.get("ram", 4))*1024):
                     os.environ["STUDIO_BATCH"] = "1"
                     os.environ["STUDIO_BUFFER_MB"] = "32"
-                if tick and tick % 5 == 0 and self.gpu:
+                if tick and tick % 2 == 0 and self.gpu:
                     self.gpu = gpu_usage()
                 gpu = ""
                 if self.gpu:
                     load, used, total = self.gpu
-                    gpu = f" · GPU {load}% · VRAM {used}/{total} MiB"
+                    self.vram_peak = max(self.vram_peak, used)
+                    gpu = f" · GPU {load}% · VRAM {used}/{total} MiB · Đỉnh GPU {self.vram_peak} MiB"
                 text = (f"CPU {psutil.cpu_percent():.0f}% · RAM tác vụ {ram} MiB · Đỉnh {self.peak} MiB"
                         f" · RAM trống {free} MiB{gpu} · Cache {self.cached} MiB")
                 print("STUDIO_METRICS " + text, flush=True)

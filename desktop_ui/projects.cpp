@@ -36,6 +36,19 @@ static QString pythonExecutable() {
 #endif
 }
 
+static void prepareWorker(QProcess *process) {
+    process->setWorkingDirectory(root());
+#ifdef Q_OS_LINUX
+    const QString libs = root() + "/bin/studio-cuda-12.8";
+    if (QFileInfo::exists(libs + "/complete")) {
+        auto env = QProcessEnvironment::systemEnvironment();
+        const QString prior = env.value("LD_LIBRARY_PATH");
+        env.insert("LD_LIBRARY_PATH", prior.isEmpty() ? libs : libs + ":" + prior);
+        process->setProcessEnvironment(env);
+    }
+#endif
+}
+
 static QStringList workerArgs(const QString &argument) {
 #ifdef STUDIO_PROTECTED
     return {"-I", "-X", "utf8", "-c",
@@ -61,11 +74,12 @@ QStringList Projects::voices() const {
 
 void Projects::refreshVoices() {
     auto p = new QProcess(this);
-    p->setWorkingDirectory(root());
+    prepareWorker(p);
     connect(p,&QProcess::finished,this,[this,p](int,QProcess::ExitStatus) {
         const auto data = QJsonDocument::fromJson(p->readAllStandardOutput().trimmed().split('\n').last()).object();
         if (!data.isEmpty()) {
-            catalog = data.toVariantMap();
+            catalog = data["voices"].toObject().toVariantMap();
+            devices = data["devices"].toObject().toVariantMap();
             emit catalogChanged();
         }
         p->deleteLater();
@@ -124,7 +138,7 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
         return;
     }
     auto result = folder->filePath("result.json");
-    p->setWorkingDirectory(root());
+    prepareWorker(p);
 #ifdef PROJECT_TEST
     p->setProcessChannelMode(QProcess::ForwardedErrorChannel);
 #else
@@ -335,13 +349,17 @@ static QVariantMap inspectVideo(QVariantMap item) {
     QFileInfo source(path);
     if (!source.isFile() || path.startsWith("//") || !QDir::isAbsolutePath(path)) return {};
     auto info = QJsonDocument::fromJson(runTool("ffprobe", {"-v","error","-protocol_whitelist","file",
-        "-select_streams","V:0","-show_entries","stream=width,height:format=duration","-of","json",path})).object();
+        "-select_streams","V:0","-show_entries","stream=width,height:stream_side_data=rotation:format=duration","-of","json",path})).object();
     auto stream = info["streams"].toArray().at(0).toObject();
     if (!stream["width"].toInt() || !library().mkpath(".")) return {};
     auto seconds = qRound64(info["format"].toObject()["duration"].toString().toDouble());
     item["duration"] = QString("%1:%2:%3").arg(seconds/3600,2,10,QChar('0'))
         .arg(seconds/60%60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0'));
-    item["resolution"] = QString("%1 × %2").arg(stream["width"].toInt()).arg(stream["height"].toInt());
+    int width = stream["width"].toInt(), height = stream["height"].toInt();
+    for (const auto &side : stream["side_data_list"].toArray()) {
+        if (side.toObject()["rotation"].toInt() % 180) { std::swap(width,height); break; }
+    }
+    item["resolution"] = QString("%1 × %2").arg(width).arg(height);
     QByteArray key = path.toUtf8() + ':' + QByteArray::number(source.size()) + ':' + QByteArray::number(source.lastModified().toMSecsSinceEpoch());
     QString image = library().filePath(QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex() + ".jpg");
     if (!QFileInfo::exists(image)) {

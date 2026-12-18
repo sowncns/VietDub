@@ -289,6 +289,8 @@ Dialog {
                     taskKey: "export"
                     RunButton { text: "4   Xuất video MP4"; task: "export" }
                     CheckBox { id: render; visible: !flow.manual; text: "4   Xuất MP4" }
+                    Label { text: flow.jobs.pixels; visible: !!text }
+                    ComboBox { Layout.fillWidth: true; model: flow.jobs.enhancementNames; currentIndex: flow.jobs.enhancementIndex; onActivated: flow.jobs.enhancementIndex = currentIndex }
                     ComboBox { Layout.fillWidth: true; model: flow.jobs.resolutions; currentIndex: flow.jobs.resolutionIndex; onActivated: flow.jobs.resolutionIndex = currentIndex }
                 }
                 RowLayout {

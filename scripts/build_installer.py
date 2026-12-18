@@ -81,6 +81,9 @@ def build_installer() -> None:
     if (DIST_APP_DIR / "CapCap.exe").exists() or (DIST_APP_DIR / "ui").exists():
         raise SystemExit("Thư mục đóng gói còn chứa ứng dụng cũ. Hãy dùng thư mục sạch.")
 
+    subprocess.run([str(DIST_APP_DIR / ".venv/Scripts/python.exe"), "-I", "-c",
+                    "import onnxruntime as ort; assert {'CPUExecutionProvider','CUDAExecutionProvider'} <= set(ort.get_available_providers()), 'Studio requires onnxruntime-gpu'"],
+                   check=True)
     # 2. Đảm bảo có vc_redist.x64.exe
     if not ensure_vc_redist():
         return

@@ -125,6 +125,23 @@ Dialog {
     property alias syncModes: syncBox.model
     property real voiceSpeed: speedBox.value / 100
     property alias voiceIndex: voiceBox.currentIndex
+    readonly property var hardware: host?.store?.devices || ({})
+    readonly property bool outputSettings: task === "export" || task === "preview" || task === "frame"
+    readonly property string pixels: {
+        const source = String(host?.project?.resolution || "").match(/(\d+)\s*×\s*(\d+)/)
+        if (!source) return ""
+        const w = Number(source[1]), h = Number(source[2])
+        const ratio = aspectBox.currentIndex > 0 ? aspectBox.currentText.split(":").map(Number) : [w,h]
+        const edge = [0,720,1080,1440,2160][resolutionBox.currentIndex]
+        if (!edge) {
+            const x = aspectBox.currentIndex > 0 ? 2*Math.round(h*ratio[0]/ratio[1]/2) : w+w%2
+            return x+" × "+(h+h%2)
+        }
+        const scale = edge / Math.min(...ratio)
+        return ratio.map(n=>Math.max(2,2*Math.floor(n*scale/2))).join(" × ")
+    }
+    property alias enhancementIndex: enhancement.currentIndex
+    property alias enhancementNames: enhancement.model
     property alias resolutionIndex: resolutionBox.currentIndex
     property alias resolutions: resolutionBox.model
     property string metricsText: ""
@@ -173,10 +190,15 @@ Dialog {
     readonly property var codes: ["auto","zh","en","vi","ja","ko"]
     readonly property var languages: ["Tự nhận diện ngôn ngữ","Tiếng Trung","Tiếng Anh","Tiếng Việt","Tiếng Nhật","Tiếng Hàn"]
     Settings {
+        id: jobSettings
         category: "StudioJobs"
+        property int preferredAiDevice: 0
         property alias src: sourceBox.currentIndex
         property alias dst: targetBox.currentIndex
         property alias resolution: resolutionBox.currentIndex
+        property alias enhanceMode: enhancement.currentIndex
+        property alias noiseLevel: denoise.value
+        property alias compressionLevel: compression.currentIndex
         property alias filterLogo: logoBox.checked
         property alias ocrWithSpeech: useSpeech.checked
         property alias sttModel: recognizer.currentIndex
@@ -237,7 +259,8 @@ Dialog {
         running = true
         host.store.run("identity",{series:series.text.trim(),confirm:mapping,samples:response.samples},"")
     }
-    function run(file) {
+    function run(file) { submit(file, false) }
+    function submit(file, previewOnly) {
         if (task === "translate" && !saveStyle()) {
             if (flow.active) flow.finish("Không lưu được yêu cầu văn phong.")
             return
@@ -246,7 +269,7 @@ Dialog {
         startedAt = Date.now()
         elapsed = 0
         exportPercent = -1
-        const requestTask = combinedScan ? "hybrid" : task
+        const requestTask = previewOnly ? "preview" : combinedScan ? "hybrid" : task
         const modelLabel = ["stt","hybrid"].includes(requestTask) ? " · " + recognizer.currentText : ""
         logLine("Bắt đầu · " + names[tasks.indexOf(requestTask)] + modelLabel)
         response = {}
@@ -280,7 +303,10 @@ Dialog {
             diarize:diarize.checked,sync:["off","smart","timeline","force"][syncBox.currentIndex],
             engine:engineBox.currentIndex ? "vieneu" : "omnivoice",voiceLabel:voiceLabel.text,transcript:transcript.text,
             name:host.voiceIds[voiceBox.currentIndex] || "",speed:speedBox.value/100,
-            height:[0,720,1080,1440,2160][resolutionBox.currentIndex],
+            enhance:["standard","advanced","anime","general","temporal"][enhancement.currentIndex],
+            aiScale:[4,2][aiScale.currentIndex], aiDevice:["auto","cpu","gpu"][jobSettings.preferredAiDevice],precision:half.checked && half.enabled ? "fp16" : "fp32",
+            encoder:encoder.currentIndex ? "nvenc" : "cpu", compression:["balanced","high","small"][compression.currentIndex],
+            denoise:denoise.value, height:[0,720,1080,1440,2160][resolutionBox.currentIndex],
             voice:(flow.active ? flow.includeVoice : mix.checked) && !file ? (host.workspace.voicePath || "") : ""}, file || "")
     }
     property var currentExport: null
@@ -422,7 +448,8 @@ Dialog {
                     jobs.logLine("Đã gắn giọng dịch vào video xem trước và bật trộn khi xuất MP4.")
                 } else jobs.logLine("Đã tạo WAV nhưng không lưu được giọng vào dự án.")
             }
-            if (jobs.task==="export") {
+            if (data._task==="preview" && data.url && !data.error) jobs.exportPercent = 100
+            if (jobs.task==="export" && data._task!=="preview") {
                 jobs.finished = jobs.finished.concat([jobs.message])
                 if (jobs.queue.length && !jobs.stopping) { Qt.callLater(jobs.next); return }
             }
@@ -669,7 +696,65 @@ Dialog {
                         : jobs.task==="split" ? "Mỗi đoạn trên dòng thời gian sẽ thành một tệp MP4 gốc riêng."
                         : jobs.task==="join" ? "Nối video đã chọn vào cuối bản cắt gốc." : "Thay âm thanh bản cắt gốc bằng tệp đã chọn."
                 }
-                ComboBox { id: resolutionBox; Layout.fillWidth: true; visible: jobs.task==="export"; model: ["H.264 · Kích thước gốc","720p","1080p","1440p","2160p"] }
+                ComboBox { id: resolutionBox; Layout.fillWidth: true; visible: jobs.outputSettings; model: ["H.264 · Kích thước gốc","720p","1080p","2K · 1440p","4K · 2160p"] }
+                Label { visible: jobs.outputSettings; text: "Đầu ra  " + jobs.pixels; font.bold: true }
+                Label { visible: jobs.outputSettings; text: "Tăng cường chất lượng video" }
+                ComboBox {
+                    id: enhancement
+                    objectName: "enhancementMode"
+                    visible: jobs.outputSettings
+                    Layout.fillWidth: true
+                    model: ["Tiêu chuẩn","Nâng cao · Lanczos","AI Anime","AI người thật","AI Anime đa khung hình · thử nghiệm"]
+                }
+                RowLayout {
+                    visible: jobs.outputSettings && enhancement.currentIndex===1
+                    Label { text: "Giảm nhiễu " + denoise.value }
+                    Slider { id: denoise; from: 0; to: 8; value: 2; stepSize: 1; snapMode: Slider.SnapAlways; Layout.fillWidth: true }
+                }
+                RowLayout {
+                    visible: jobs.outputSettings && enhancement.currentIndex>=2
+                    ComboBox {
+                        id: aiDevice
+                        objectName: "aiDeviceMode"
+                        Layout.fillWidth: true
+                        model: ["AI · Tự động", "AI · CPU", "AI · GPU"]
+                        currentIndex: jobSettings.preferredAiDevice
+                        delegate: ItemDelegate {
+                            required property string modelData
+                            required property int index
+                            width: aiDevice.width
+                            text: modelData
+                            enabled: index !== 2 || !!jobs.hardware.gpu
+                            highlighted: aiDevice.highlightedIndex === index
+                        }
+                        onActivated: {
+                            if (currentIndex === 2 && !jobs.hardware.gpu) currentIndex = jobSettings.preferredAiDevice
+                            else jobSettings.preferredAiDevice = currentIndex
+                        }
+                    }
+                    ComboBox { id: aiScale; model: ["Tối đa ×4","Tối đa ×2"] }
+                    CheckBox { id: half; enabled: aiDevice.currentIndex!==1 && !!jobs.hardware.fp16; text: "FP16" }
+                }
+                Label {
+                    visible: jobs.outputSettings && enhancement.currentIndex>=2
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Theme.muted
+                    text: (aiDevice.currentIndex===1 ? "Đã chọn CPU" :
+                           jobs.hardware.gpu ? "Dùng GPU · "+jobs.hardware.gpu :
+                           (aiDevice.currentIndex===2 ? "GPU chưa sẵn sàng · " : "Tự động dùng CPU · ")+(jobs.hardware.reason || "Đang kiểm tra GPU…")) + "\nReal-ESRGAN ×4 · Tải trong Tài nguyên → Tăng nét. AI có thể tạo chi tiết sai."
+                }
+                RowLayout {
+                    visible: jobs.outputSettings && jobs.task!=="frame"
+                    ComboBox { id: compression; Layout.fillWidth: true; model: ["Cân bằng","Nét cao","Tệp nhỏ"] }
+                    ComboBox { id: encoder; Layout.fillWidth: true; model: jobs.hardware.nvenc ? ["CPU · x264","NVIDIA · NVENC"] : ["CPU · x264"] }
+                }
+                Button {
+                    visible: jobs.task==="export" && !flow.active
+                    enabled: !jobs.running
+                    text: "Xem thử 5 giây tại vị trí phát"
+                    onClicked: jobs.submit("",true)
+                }
                 RowLayout {
                     visible: jobs.media && jobs.task!=="mixdown"
                     ComboBox { id: aspectBox; Layout.fillWidth: true; model: ["Tỉ lệ gốc","16:9","9:16","1:1","4:5"] }
@@ -792,6 +877,7 @@ Dialog {
                     text: sample.playing ? "Dừng" : "Nghe thử"
                     onClicked: { if (sample.playing) sample.stop(); else {sample.source=jobs.response.url;sample.play()} }
                 }
+                Button { visible: !!jobs.response.url && jobs.response._task==="preview"; text: "Phát thử"; onClicked: Qt.openUrlExternally(jobs.response.url) }
                 Button { visible: !!jobs.response.url; text: "Mở thư mục"; onClicked: jobs.host.store.reveal(jobs.response.url) }
                 Button { visible: !!jobs.response.cues; text: ["translate","shorten","speakers"].includes(jobs.task) ? "Áp dụng" : "Thêm vào phụ đề"; onClicked: jobs.applyCues() }
                 Item { Layout.fillWidth: true }
