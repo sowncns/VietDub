@@ -69,6 +69,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           git clone --depth 50 --branch "${GITHUB_REF_NAME}" \
             "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
@@ -119,6 +120,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           git clone --depth 50 --branch "${GITHUB_REF_NAME}" \
             "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
@@ -175,6 +177,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           git clone --depth 50 --branch "${GITHUB_REF_NAME}" \
             "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
