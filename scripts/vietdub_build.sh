@@ -13,6 +13,28 @@ PYTHON_VERSION=3.14
 SILERO_URL=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
 SILERO_SHA=9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6
 
+# VietDub run: build bản phát triển (dùng thẳng code, mô hình và .venv trong thư mục dự án) rồi mở app.
+if [[ ${1:-} == run ]]; then
+    shift
+    cd "$SRC"
+    if [[ $(uname -s) == Linux ]]; then
+        qt="${VIETDUB_QT:-$HOME/Qt/6.12.1/gcc_64}" exe=build-dev/capcap_ui
+        extra=(-DCMAKE_PROJECT_INCLUDE="$SRC/scripts/qt-preview-compat.cmake")
+        # shellcheck disable=SC1091
+        source .venv/bin/activate
+    else
+        qt="${VIETDUB_QT:-/c/Qt/6.8.3/mingw_64}" exe=build-dev/capcap_ui.exe extra=()
+        [[ -d $qt ]] || qt="$HOME/Qt/6.8.3/mingw_64"
+        export PATH="$(dirname "$(dirname "$qt")")/Tools/mingw1310_64/bin:$qt/bin:$PATH"
+        # shellcheck disable=SC1091
+        source .venv/Scripts/activate
+    fi
+    cmake -S desktop_ui -B build-dev -G Ninja -DCMAKE_PREFIX_PATH="$qt" "${extra[@]}" \
+        -DSTUDIO_PROTECTED=OFF -DCMAKE_BUILD_TYPE=Release -DQT_NO_PRIVATE_MODULE_WARNING=ON >/dev/null
+    cmake --build build-dev --target capcap_ui
+    exec "$exe" "$@"
+fi
+
 version="" upload=1 release=1
 while [[ $# -gt 0 ]]; do
     case "$1" in

@@ -71,3 +71,4 @@ feedback/*
 
 # Output of the VietDub build command
 /buildapp/
+/build-dev/
