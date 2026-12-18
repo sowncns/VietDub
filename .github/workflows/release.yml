@@ -265,19 +265,21 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The update ZIPs are still built and checked (the installers contain
+      # them), but only the installers are attached to the release.
       - name: Check ZIPs and create the release
         run: |
           cd dist
           ls -la
           python3 ../desktop_ui/github_release.py --repo "$RELEASE_REPO" VietDub-*.zip | tee ../check.txt
           {
-            echo "**Cài mới:** Windows tải \`VietDub-$VERSION-windows-x64-setup.exe\`, Linux (Ubuntu/Debian) tải \`VietDub-$VERSION-linux-x64.deb\`."
+            echo "**Windows:** tải \`VietDub-$VERSION-windows-x64-setup.exe\` rồi chạy để cài."
             echo
-            echo "Các file .zip dùng cho chức năng cập nhật trong app."
+            echo "**Linux (Ubuntu/Debian):** tải \`VietDub-$VERSION-linux-x64.deb\` rồi mở để cài."
             echo
             echo "| File | SHA-256 |"
             echo "|---|---|"
-            for file in VietDub-*; do
+            for file in VietDub-*.exe VietDub-*.deb; do
               echo "| $file | $(sha256sum "$file" | cut -d' ' -f1) |"
             done
           } > ../notes.md
@@ -289,5 +291,5 @@ jobs:
             args+=(--draft)
           fi
           gh release create "$VERSION" --repo "$RELEASE_REPO" "${args[@]}" \
-            --title "VietDub Studio $VERSION" --notes-file ../notes.md VietDub-*
+            --title "VietDub Studio $VERSION" --notes-file ../notes.md VietDub-*.exe VietDub-*.deb
           cat ../notes.md >> "$GITHUB_STEP_SUMMARY"
