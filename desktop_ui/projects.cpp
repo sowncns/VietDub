@@ -93,6 +93,23 @@ QStringList Projects::voices() const {
     return names;
 }
 
+// Background checks must not occupy the editor's task worker.
+void Projects::checkUpdate() {
+    auto p = new QProcess(this);
+    prepareWorker(p);
+    connect(p, &QProcess::finished, this, [this,p](int, QProcess::ExitStatus) {
+        const auto info = QJsonDocument::fromJson(p->readAllStandardOutput().trimmed().split('\n').last()).object();
+        p->deleteLater();
+        if (!info["nextVersion"].toString().isEmpty()) emit updateAvailable(info.toVariantMap());
+    });
+    connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) {
+        if (e==QProcess::FailedToStart) p->deleteLater();
+    });
+    p->start(pythonExecutable(), workerArgs("--check-update"));
+    p->write(QCoreApplication::applicationVersion().toUtf8());
+    p->closeWriteChannel();
+}
+
 void Projects::refreshVoices() {
     auto p = new QProcess(this);
     prepareWorker(p);

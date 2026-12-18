@@ -66,6 +66,11 @@ def prepare_fonts(work):
 
 def voice_catalog():
     voices = {p.stem:p.stem+" · Piper" for p in sorted((ROOT/"models/piper").glob("*.onnx"))}
+    if (ROOT/"runtime-lock.json").is_file():
+        from services.resource_download_service import ResourceDownloadService
+        for item in ResourceDownloadService(str(ROOT))._read_catalog()["voices"]:
+            if item.get("provider") == "piper" and item.get("enabled",True):
+                voices.setdefault(item["id"],item["name"]+" · tải khi dùng")
     for module,method in (("vieneu_tts","list_all_vieneu_voices"),("engines.omnivoice_tts","list_voices")):
         try:
             import importlib
@@ -740,6 +745,9 @@ def device_settings():
 
 
 def gpu_unavailable_reason(service):
+    if sys.platform=="linux" and (ROOT/"runtime-lock.json").is_file():
+        from services.studio_enhance import nvidia_name
+        return "" if nvidia_name() else "Không tìm thấy GPU NVIDIA hỗ trợ CUDA."
     if os.name == "nt":
         if not service.is_requirement_met("cuda:whisper"):
             return "Cần tải gói tăng tốc CUDA trong nhóm GPU."
@@ -803,6 +811,8 @@ def resource_list(requested=None):
         if nvidia_name() and not _probe_provider("CUDAExecutionProvider"):
             rows.append(studio_cuda.resource(ROOT))
     path, device = device_settings()
+    if not device and (ROOT/"runtime-lock.json").is_file():
+        device = "cpu"
     reason = gpu_unavailable_reason(service)
     if requested is not None:
         from dotenv import set_key
@@ -1323,14 +1333,35 @@ def run_task(job, work):
                            if duration and duration > FREE_EXPORT_MS else "Không xác định được thời lượng video.")
             return {"licenseRequired": True, "error": message}
     if task == "check_api":
+        from services.studio_runtime import activate
+        activate(ROOT,{"translate"},progress)
         return check_api(opts)
     if task == "setup_resources":
+        if (ROOT/"runtime-lock.json").is_file():
+            if os.name=="nt":
+                from services.studio_runtime import ensure_ffmpeg
+                def report(pct, message):
+                    print("STUDIO_RESOURCE "+json.dumps(dict(index=1,total=1,name="FFmpeg",percent=pct,message=message)),flush=True)
+                ensure_ffmpeg(BIN,report)
+            return {"downloaded":[],"failed":[]}
         return download_resources({}, startup=True)
+    if task in ("resources","download_resource"):
+        from services.studio_runtime import activate
+        request_gpu = opts.get("device") == "cuda"
+        needed = {"downloads"} if task=="download_resource" else set()
+        if request_gpu:
+            needed.update(("gpu","whisper"))
+        activate(ROOT, needed, progress, request_gpu or (not opts.get("device") and device_settings()[1]=="cuda"))
     if task == "resources":
         return resource_list(opts.get("device"))
     if task == "download_resource":
         return download_resources(opts)
     _, device = device_settings()
+    if (ROOT/"runtime-lock.json").is_file():
+        from services.studio_runtime import prepare
+        if device != "cuda":
+            device = "cpu"
+        prepare(job, ROOT, device=="cuda", progress)
     if device != "cpu" and task in ("stt", "speakers", "hybrid", "voice", "clone", "ocr", "export", "preview"):
         from services.resource_download_service import ResourceDownloadService
         device = "cpu" if gpu_unavailable_reason(ResourceDownloadService(str(ROOT))) else "cuda"
@@ -1499,6 +1530,10 @@ def run_task(job, work):
 
 def main():
     request = {}
+    if sys.argv[1]=="--check-update":
+        from services.studio_license import handle
+        print(json.dumps(handle("license_update", {"version":sys.stdin.read().strip()})))
+        return
     if sys.argv[1]=="--api-key":
         try:
             opts = json.load(sys.stdin)
@@ -1509,6 +1544,8 @@ def main():
         return
     if sys.argv[1]=="--voices":
         from services.studio_enhance import devices
+        from services.studio_runtime import activate
+        activate(ROOT,set(),progress,device_settings()[1]=="cuda")
         print(json.dumps(dict(voices=voice_catalog(), devices=devices(FFMPEG))))
         sys.exit(0)
     target = Path(sys.argv[1])

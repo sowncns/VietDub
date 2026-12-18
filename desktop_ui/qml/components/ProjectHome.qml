@@ -66,6 +66,12 @@ Rectangle {
             Label { text: "Studio"; font.pixelSize: 22; color: "#7bdeff" }
             Label { Layout.leftMargin: 6; text: "v" + Qt.application.version; color: Theme.muted }
             Item { Layout.fillWidth: true }
+            Button {
+                visible: !!home.controls.license.available
+                text: "Cập nhật " + (home.controls.license.available?.nextVersion || "")
+                highlighted: true
+                onClicked: home.controls.license.showUpdate()
+            }
             ProButton { license: home.controls.license }
             ResourceButton { compact: home.width < 1160; onClicked: home.controls.openResources() }
             Button { visible: !!home.controls.project; text: "Tiếp tục chỉnh sửa"; flat: true; onClicked: home.controls.home = false }

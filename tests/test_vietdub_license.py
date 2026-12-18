@@ -49,7 +49,7 @@ def test_local_server_export(store,monkeypatch,tmp_path):
         assert row["used"]==1 and row["label"]=="Thử"
         admin("renew",id=issue["id"],days=7)
         assert admin("list")["licenses"][0]["expires"]==row["expires"]+7*86400
-        admin("publish",version="1.0.2",platform="linux-x64",url="https://example.org/vd",sha256="a"*64)
+        admin("publish",version="1.0.2",platform="linux-x64",url="https://example.org/vd.deb",sha256="a"*64)
         if os.name!="nt":
             assert lic.update("1.0.0")["sha256"]=="a"*64
         video=tmp_path/"test.mp4"

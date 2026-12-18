@@ -13,6 +13,15 @@ Dialog {
     property string download: ""
     property string nextVersion: ""
     property string checksum: ""
+    property var available: null
+    function showUpdate() {
+        if (!available || waiting) return
+        nextVersion = available.nextVersion
+        checksum = available.sha256
+        message = available.message
+        download = available.download
+        open()
+    }
     anchors.centerIn: parent
     modal: true
     focus: true
@@ -38,11 +47,14 @@ Dialog {
     Connections {
         target: box.host.store
         ignoreUnknownSignals: true
+        function onUpdateAvailable(info) { box.available = info }
         function onProgress(text) { if (box.waiting) box.message = text }
         function onCompleted(data) {
             if (!box.waiting || !data._task?.startsWith("license_")) return
             box.waiting = false
-            if (data.installed) { Qt.quit(); return }
+            if (data.installed || data.installerStarted) { Qt.quit(); return }
+            if (data._task === "license_update" && !data.error)
+                box.available = data.nextVersion ? data : null
             box.nextVersion = data.nextVersion || ""
             if (data.active !== undefined) box.active = data.active
             box.message = data.error || data.message || ""
@@ -52,7 +64,7 @@ Dialog {
     }
     contentItem: ColumnLayout {
         spacing: 12
-        Label { text: box.active ? "VietDub PRO" : "Kích hoạt xuất video"; color: box.active ? Theme.success : Theme.text; font.bold: true; font.pixelSize: 19 }
+        Label { text: box.download ? "Cập nhật VietDub" : box.active ? "VietDub PRO" : "Kích hoạt xuất video"; color: box.active ? Theme.success : Theme.text; font.bold: true; font.pixelSize: 19 }
         Label { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: box.message; color: Theme.muted }
         TextField {
             id: code
@@ -73,7 +85,7 @@ Dialog {
             visible: !!box.download
             Layout.fillWidth: true
             highlighted: true
-            text: "Cài " + box.nextVersion + " và khởi động lại"
+            text: "Cập nhật " + box.nextVersion + (Qt.platform.os === "windows" ? " (.exe)" : " (.deb)") + " và mở lại"
             onClicked: box.request("license_install")
         }
         RowLayout {

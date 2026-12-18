@@ -25,6 +25,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("projectStore", &projects);
     engine.loadFromModule("CapCap", "Main");
     if (engine.rootObjects().isEmpty()) return 1;
+    projects.checkUpdate();
     if (!expected.isEmpty()) {
         QTimer::singleShot(1500, &app, [expected] {
             QSaveFile marker(QCoreApplication::applicationDirPath()+"/.ready");

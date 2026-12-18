@@ -102,7 +102,7 @@ jobs:
         run: |
           # uv-managed Python is relocatable, so it can be shipped inside the app.
           uv venv --python "$PYTHON_VERSION" --managed-python .venv
-          uv pip install --python .venv/bin/python -r requirements-local.txt \
+          uv pip install --python .venv/bin/python \
             -r desktop_ui/requirements-build.txt numpy ninja "PySide6==$QT_LINUX"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Build
@@ -192,12 +192,7 @@ jobs:
             -DSTUDIO_PROTECTED=ON -DVIETDUB_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target capcap_ui
           python desktop_ui/package_update.py build "VietDub-$VERSION-windows-x64.zip"
-      - name: Install the runtime Python packages
-        run: |
-          python -m pip install -r requirements-local.txt
-          # RapidOCR pulls in the CPU-only wheel. Keep exactly one ONNX runtime.
-          python -m pip uninstall -y onnxruntime onnxruntime-gpu
-          python -m pip install --no-deps onnxruntime-gpu==1.24.4
+      - uses: astral-sh/setup-uv@v6
       - name: Assemble the app folder
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -214,14 +209,15 @@ jobs:
           # The app runs .venv/Scripts/python.exe. Python finds Lib/ by searching
           # upward from the executable, so a copy of the interpreter in Scripts works.
           cp -r "$(cygpath -u "$pythonLocation")" "$app/.venv"
+          rm -rf "$app/.venv/Lib/site-packages" "$app/.venv/Lib/test" "$app/.venv/Lib/idlelib"
+          python desktop_ui/runtime_bundle.py "$app"
           cp "$app"/.venv/python*.exe "$app"/.venv/python*.dll "$app"/.venv/vcruntime140*.dll "$app/.venv/Scripts/"
           mkdir -p "$app/bin/ffmpeg"
-          cp bin/ffmpeg/ffmpeg.exe bin/ffmpeg/ffprobe.exe "$app/bin/ffmpeg/"
           cp bin/silero_vad.onnx "$app/bin/"
           cp -r assets "$app/"
           cp LICENSE THIRD_PARTY_LICENSES.md "$app/"
           mkdir -p "$app/models" "$app/temp" "$app/output" "$app/projects"
-          "$app/.venv/Scripts/python.exe" -I -c "import sys, psutil, onnx, onnxruntime, av, PySide6; print(sys.prefix); assert 'CUDAExecutionProvider' in onnxruntime.get_available_providers(); from sea_g2p.g2p import G2P; G2P('vi').convert('xin chào')"
+          "$app/.venv/Scripts/python.exe" -I -c "import pip, keyring, requests, psutil"
           du -sh "$app"
       - name: Build the .exe installer
         env:

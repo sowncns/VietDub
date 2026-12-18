@@ -1,21 +1,29 @@
 import hashlib
-import zipfile
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from services import studio_update as update
 
 
+@pytest.fixture(autouse=True)
+def linux(monkeypatch):
+    monkeypatch.setattr(update,"WINDOWS",False)
+
+
 def test_corrupt_download_keeps_selected_build(tmp_path,monkeypatch):
     current = tmp_path/"current.json"
     current.write_text("previous")
     digest = hashlib.sha256(b"expected").hexdigest()
-    info = dict(version="1.0.1",sha256=digest,url="https://example.org/verified.zip")
+    info = dict(version="1.0.1",sha256=digest,url="https://example.org/verified.deb")
     monkeypatch.setattr(update,"release",lambda v:info)
     reply = MagicMock(status_code=200,headers={})
     reply.__enter__.return_value=reply
     reply.iter_content.return_value=[b"corrupt"]
-    monkeypatch.setattr(update.requests,"get",lambda *a,**kw:reply)
+    fake = MagicMock()
+    fake.get.return_value = reply
+    monkeypatch.setattr(update.requests.Session, "__enter__", lambda self: fake)
     opts=dict(updates=str(tmp_path),version="1.0.0",nextVersion="1.0.1",sha256=digest)
     with pytest.raises(ValueError,match="SHA-256"):
         update.stage(opts,lambda _:None)
@@ -25,48 +33,7 @@ def test_corrupt_download_keeps_selected_build(tmp_path,monkeypatch):
         update.stage(opts,lambda _:None)
 
 
-@pytest.mark.parametrize("name",["../outside","app/../outside.py","app/extra.exe","data/admin.token","app/test.py"])
-def test_reject_invalid_package(tmp_path,name):
-    with zipfile.ZipFile(tmp_path/"invalid.zip","w") as z:
-        z.writestr(name,b"test")
-    dest=tmp_path/"build"
-    dest.mkdir()
-    with pytest.raises(ValueError):
-        update.unpack(tmp_path/"invalid.zip",dest)
-    assert not (tmp_path/"outside.py").exists()
-
-
-def test_native_package_and_source_exclusion(tmp_path):
-    import sys
-    import sysconfig
-
-    suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    files = ["capcap_ui.exe", "studio_edits.dll"] if sys.platform == "win32" else ["capcap_ui", "libstudio_edits.so"]
-    files += ["app/translation/prompts/translation_prompt_presets.json",
-              "app/voice_download_catalog.json", "app/voice_preview_catalog.json",
-              "app/voice_preview_catalog.release.json"]
-    files += [name + suffix for name in (
-        "desktop_ui/worker", "app/services/studio_license", "app/services/studio_update",
-        "app/runtime_paths", "app/translation/_studio_prompts", "app/translation/__init__")]
-    for index, extra in enumerate(["", "app/worker.py", "app/worker.pyc", "desktop_ui/worker.py",
-                                   "app/translation/prompts/raw.md", "app/extra.wrong-abi.so"]):
-        dest = tmp_path/str(index)
-        dest.mkdir()
-        archive = tmp_path/f"{index}.zip"
-        with zipfile.ZipFile(archive, "w") as bundle:
-            for name in files:
-                bundle.writestr(name, b"test")
-            if extra:
-                bundle.writestr(extra, b"not allowed")
-        if extra:
-            with pytest.raises(ValueError, match="Cấu trúc"):
-                update.unpack(archive, dest)
-        else:
-            update.unpack(archive, dest)
-            assert (dest/("desktop_ui/worker" + suffix)).is_file()
-
-
-ASSET = "https://github.com/example/releases/releases/download/v1.0.2/VietDub-1.0.2-linux-x64.zip"
+ASSET = "https://github.com/example/releases/releases/download/v1.0.2/VietDub-1.0.2-linux-x64.deb"
 
 
 def test_github_download_checks_signed_hash(tmp_path, monkeypatch):
@@ -97,3 +64,96 @@ def test_github_rejects_other_hosts(monkeypatch, target):
         with update.download(ASSET):
             pytest.fail("unexpected redirect")
     assert client.get.call_count == 1
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_installer(tmp_path, monkeypatch, windows):
+    monkeypatch.setattr(update, "WINDOWS", windows)
+    blob = b"MZtest" if windows else b"!<arch>\nfixture"
+    digest = hashlib.sha256(blob).hexdigest()
+    info = dict(version="1.0.2", sha256=digest, url=ASSET.replace("linux-x64.deb", "windows-x64-setup.exe") if windows else ASSET)
+    monkeypatch.setattr(update, "release", lambda _:info)
+    response = MagicMock(status_code=200, headers={})
+    response.iter_content.return_value = [blob]
+    client = MagicMock()
+    client.get.return_value.__enter__.return_value = response
+    monkeypatch.setattr(update.requests.Session, "__enter__", lambda self:client)
+    opts = dict(version="1.0.1",nextVersion="1.0.2",sha256=digest,updates=str(tmp_path),workspace=str(tmp_path))
+    monkeypatch.setenv("SystemRoot", "C:/Windows")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    launch = MagicMock()
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(Path,"is_file",lambda self:True)
+    invoke = MagicMock(side_effect=[MagicMock(returncode=0,stdout=v) for v in ("vietdub","amd64","1.0.2","")])
+    monkeypatch.setattr(subprocess,"run",invoke)
+    result = update.install(opts,lambda *_:None)
+    if windows:
+        assert result["installerStarted"]
+        assert launch.call_args.kwargs["env"]["VD_SETUP"].endswith(".exe")
+        assert launch.call_args.kwargs["env"]["VD_HASH"] == digest
+    else:
+        assert result["installed"]
+        command = invoke.call_args.args[0]
+        assert command[:3]==["/usr/bin/pkexec","/usr/bin/apt-get","install"] and command[-1].endswith(".deb")
+        assert launch.call_args.args[0] == ["/usr/bin/vietdub"]
+        assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("extension",["zip","exe"])
+def test_wrong_format(tmp_path,monkeypatch,extension):
+    info=dict(version="1.0.2",sha256="1"*64,url=ASSET[:-3]+extension)
+    monkeypatch.setattr(update,"release",lambda _:info)
+    with pytest.raises(ValueError,match="loại bộ cài"):
+        update.stage(dict(version="1.0.1",nextVersion="1.0.2",sha256=info["sha256"],updates=tmp_path),print)
+
+
+def test_limits(tmp_path):
+    assert update.LIMIT > 817104054
+    with pytest.raises(ValueError,match="2 GiB"):
+        update.save_stream([],tmp_path/"test.deb",update.LIMIT+1,print)
+
+
+@pytest.mark.skipif(not Path("/usr/bin/dpkg-deb").exists(), reason="requires dpkg-deb")
+def test_real_deb_version_before_install(tmp_path, monkeypatch):
+    package = tmp_path/"package"
+    (package/"DEBIAN").mkdir(parents=True)
+    (package/"DEBIAN/control").write_text(
+        "Package: vietdub\nVersion: 1.0.2\nArchitecture: amd64\nMaintainer: Test <test@example.org>\nDescription: test\n")
+    run = subprocess.run
+    calls = []
+    def safe_run(command, **kwargs):
+        if command[0] == "/usr/bin/dpkg-deb":
+            return run(command, **kwargs)
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 126)
+    monkeypatch.setattr(subprocess, "run", safe_run)
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    for target in ("1.0.3", "1.0.2"):
+        directory = tmp_path/target
+        directory.mkdir()
+        file = directory/"VietDub.deb"
+        run(["/usr/bin/dpkg-deb","--build",str(package),str(file)],check=True)
+        monkeypatch.setattr(update,"stage",lambda *_:file)
+        with pytest.raises(ValueError, match="không khớp" if target=="1.0.3" else "Đã hủy"):
+            update.install({"nextVersion":target},lambda _:None)
+        assert not directory.exists()
+    assert len(calls)==1 and calls[0][:2]==["/usr/bin/pkexec","/usr/bin/apt-get"]
+
+
+def test_private_release_stream(tmp_path,monkeypatch):
+    import io
+    data=b"!<arch>\nfixture"
+    sha=hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(update,"release",lambda _:dict(version="1.0.2",url=ASSET,sha256=sha))
+    client=MagicMock()
+    client.get.return_value.__enter__.return_value.status_code=404
+    monkeypatch.setattr(update.requests.Session,"__enter__",lambda self:client)
+    monkeypatch.setattr(update.shutil,"which",lambda _: "/usr/bin/gh")
+    process=MagicMock()
+    proc=process.return_value.__enter__.return_value
+    proc.stdout=io.BytesIO(data)
+    proc.wait.return_value=0
+    monkeypatch.setattr(subprocess,"Popen",process)
+    path=update.stage(dict(version="1.0.1",nextVersion="1.0.2",sha256=sha,updates=tmp_path),print)
+    assert path.read_bytes()==data
+    assert process.call_args.args[0][1:6]==["release","download","v1.0.2","--repo","example/releases"]

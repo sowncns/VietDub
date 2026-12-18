@@ -18,6 +18,8 @@ public:
     QVariantList translationPresets() const;
     QVariantList recent() const;
     Q_INVOKABLE void refreshVoices();
+    void checkUpdate();
+    Q_SIGNAL void updateAvailable(QVariantMap info);
     Q_INVOKABLE void open(QUrl url);
     Q_INVOKABLE bool trashProject(QUrl file);
     Q_INVOKABLE void copy(QString name);

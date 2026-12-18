@@ -26,15 +26,9 @@ rsync -rt "${filters[@]}" --exclude=sitecustomize.py --exclude=site-packages --e
 # Debian Python uses dist-packages when the bundled interpreter is its own prefix.
 mkdir -p "$dest/.venv/lib/$version/dist-packages"
 printf '../site-packages\n' > "$dest/.venv/lib/$version/dist-packages/studio.pth"
-# RapidOCR can pull in the CPU-only wheel. Stage exactly one ONNX runtime.
-site="$dest/.venv/lib/$version/site-packages"
-rsync -rtp "${filters[@]}" --exclude='/onnxruntime/' --exclude='/onnxruntime*.dist-info/' ".venv/lib/$version/site-packages/" "$site/"
-ort_stage=$(mktemp -d)
-trap 'rm -rf "$ort_stage"' EXIT
-uv pip install --python .venv/bin/python --target "$ort_stage" --no-deps onnxruntime-gpu==1.24.4 sympy mpmath
-rsync -rtp "${filters[@]}" --exclude=bin --exclude=share "$ort_stage/" "$site/"
-# Verify the packaged native extension and pronunciation database together.
-"$dest/.venv/bin/python" -I -c 'import psutil, onnx, onnxruntime, av; assert {"CPUExecutionProvider", "CUDAExecutionProvider"} <= set(onnxruntime.get_available_providers()); from sea_g2p.g2p import G2P; G2P("vi").convert("xin chào")'
+.venv/bin/python desktop_ui/runtime_bundle.py "$dest" "$qt"
+qt=qt
+"$dest/.venv/bin/python" -I -c 'import pip, keyring, requests, psutil'
 rsync -rt "${filters[@]}" assets "$dest/"
 cp LICENSE THIRD_PARTY_LICENSES.md "$dest/"
 cp bin/silero_vad.onnx "$dest/bin/"
@@ -50,7 +44,7 @@ export QML_IMPORT_PATH="\$PWD/$qt/qml"
 exec "\$PWD/capcap_ui" "\$@"
 EOF
 chmod 755 "$dest/VietDub" "$dest/capcap_ui"
-printf 'Giải nén toàn bộ thư mục vào nơi có quyền ghi. Chạy VietDub để cài tài nguyên AI.\nGiữ kết nối mạng trong lần cài đầu. Khi có lỗi, chọn Thử lại hoặc Để sau.\n' > "$dest/README.txt"
+printf 'Giải nén toàn bộ thư mục vào nơi có quyền ghi. Tài nguyên AI tự tải khi dùng.\nGiữ kết nối mạng trong lần cài đầu. Khi có lỗi, chọn Thử lại hoặc Để sau.\n' > "$dest/README.txt"
 if [[ "${SKIP_PORTABLE_ZIP:-0}" == 1 ]]; then exit 0; fi
 cd "$out"
 test ! -e "$name-portable.zip"

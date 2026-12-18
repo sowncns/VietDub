@@ -1,72 +1,34 @@
-"""Stage a signed VietDub desktop release in a new, private directory."""
+"""Download a signed VietDub installer, verify it and request an OS upgrade."""
 from contextlib import contextmanager
-from urllib.parse import urlsplit
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
-import stat
+import subprocess
 import sys
-import sysconfig
 import tempfile
-import zipfile
+from urllib.parse import urlsplit
 
 import requests
 
 from .studio_license import release
 
-LIMIT = 256 * 1024 * 1024
-
-
-def unpack(archive, dest):
-    binary, library = ("capcap_ui.exe", "studio_edits.dll") if sys.platform == "win32" else ("capcap_ui", "libstudio_edits.so")
-    suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    required = {binary, library, "app/translation/prompts/translation_prompt_presets.json",
-                "app/voice_download_catalog.json", "app/voice_preview_catalog.json",
-                "app/voice_preview_catalog.release.json"}
-    required.update(module + suffix for module in (
-        "desktop_ui/worker", "app/services/studio_license", "app/services/studio_update",
-        "app/runtime_paths", "app/translation/_studio_prompts"))
-    native = re.compile(r"app/(?:[A-Za-z_]\w*/)*[A-Za-z_]\w*" + re.escape(suffix))
-    seen = set()
-    with zipfile.ZipFile(archive) as bundle:
-        entries = bundle.infolist()
-        if len(entries) > 3000 or sum(e.file_size for e in entries) > 512 * 1024**2:
-            raise ValueError("Gói cập nhật quá lớn.")
-        for entry in entries:
-            name = entry.filename
-            if (name not in required and not native.fullmatch(name)
-                    or stat.S_ISLNK(entry.external_attr >> 16) or name.casefold() in seen):
-                raise ValueError("Cấu trúc ZIP không hợp lệ.")
-            seen.add(name.casefold())
-            target = dest/name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(entry) as src, target.open("xb") as out:
-                shutil.copyfileobj(src, out)
-        if not {name.casefold() for name in required} <= seen:
-            raise ValueError("Thiếu thành phần trong gói VietDub.")
-    (dest/binary).chmod(0o700)
+LIMIT = 2 * 1024**3
+WINDOWS = sys.platform == "win32"
+GITHUB = re.compile(r"/([\w.-]+/[\w.-]+)/releases/download/([\w.-]+)/([\w.-]+\.(?:exe|deb))")
 
 
 @contextmanager
 def download(url):
-    """Allow a single CDN hop only for a signed GitHub release asset URL."""
     source = urlsplit(url)
     if source.scheme != "https" or not source.hostname or source.username is not None:
         raise ValueError("Cần liên kết HTTPS hợp lệ.")
-    options = dict(stream=True, timeout=(8, 30), allow_redirects=False)
-    if source.netloc != "github.com":
-        with requests.get(url, **options) as reply:
-            yield reply
-        return
-    if not re.fullmatch(r"/[\w.-]+/[\w.-]+/releases/download/[^/]+/[^/]+\.zip", source.path):
-        raise ValueError("Cần liên kết tệp ZIP trong GitHub Releases.")
+    options = dict(stream=True, timeout=(10, 90), allow_redirects=False)
     with requests.Session() as client:
-        # Public assets must also work without the user's GitHub credentials.
         client.trust_env = False
         with client.get(url, **options) as first:
-            if first.status_code not in (301, 302, 303, 307, 308):
+            if source.netloc != "github.com" or first.status_code not in (301, 302, 303, 307, 308):
                 yield first
                 return
             location = first.headers.get("Location", "")
@@ -80,74 +42,131 @@ def download(url):
             yield reply
 
 
+def save_stream(chunks, path, size, progress):
+    if size > LIMIT:
+        raise ValueError("Bộ cài vượt giới hạn 2 GiB.")
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("xb") as output:
+        for chunk in chunks:
+            total += len(chunk)
+            if total > LIMIT:
+                raise ValueError("Bộ cài vượt giới hạn 2 GiB.")
+            digest.update(chunk)
+            output.write(chunk)
+            progress(f"Đang tải · {total/1048576:.1f} MB" + (f" · {100*total//size}%" if size else ""))
+    if size and total != size:
+        raise ValueError("Tải bộ cài chưa hoàn tất.")
+    return digest.hexdigest()
+
+
+def private_asset(match, path, progress):
+    gh = shutil.which("gh")
+    error = "Repo riêng tư. Hãy đăng nhập GitHub CLI bằng tài khoản có quyền tải VietDub."
+    if not gh:
+        raise ValueError(error)
+    repo, tag, name = match.groups()
+    progress("Đang tải bằng GitHub CLI…")
+    command = [gh, "release", "download", tag, "--repo", repo, "--pattern", name, "--output", "-"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.DEVNULL, env=dict(os.environ, GH_PROMPT_DISABLED="1")) as proc:
+        try:
+            digest = save_stream(iter(lambda: proc.stdout.read(524288), b""), path, 0, progress)
+        except BaseException:
+            proc.kill()
+            raise
+        if proc.wait():
+            raise ValueError(error)
+        return digest
+
+
 def stage(opts, progress):
     info = release(opts["version"])
     if not info or info["sha256"] != opts["sha256"] or info["version"] != opts["nextVersion"]:
         raise ValueError("Bản phát hành đã thay đổi. Hãy kiểm tra lại.")
+    url = urlsplit(info["url"])
+    extension = ".exe" if WINDOWS else ".deb"
+    if not url.path.lower().endswith(extension):
+        raise ValueError("Sai loại bộ cài. Cần tệp " + extension)
+    asset = GITHUB.fullmatch(url.path) if url.netloc == "github.com" else None
+    if url.netloc == "github.com" and (not asset or asset[2] not in (info["version"], "v"+info["version"])):
+        raise ValueError("Liên kết GitHub Releases không khớp phiên bản.")
     root = Path(opts["updates"])
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    dest = Path(tempfile.mkdtemp(prefix="build-", dir=root))
+    dest = Path(tempfile.mkdtemp(prefix="installer-", dir=root))
+    path = dest/("VietDub"+extension)
     try:
-        archive = dest/"download.zip"
-        digest = hashlib.sha256()
         with download(info["url"]) as reply:
-            if reply.status_code != 200:
-                raise ValueError(f"Không tải được ZIP (HTTP {reply.status_code}). Kiểm tra quyền tải công khai.")
-            size = int(reply.headers.get("Content-Length",0))
-            if size > LIMIT:
-                raise ValueError("Gói tải vượt giới hạn 256 MB.")
-            total = 0
-            with archive.open("xb") as out:
-                for chunk in reply.iter_content(512*1024):
-                    total += len(chunk)
-                    if total > LIMIT:
-                        raise ValueError("Gói tải vượt giới hạn 256 MB.")
-                    digest.update(chunk)
-                    out.write(chunk)
-                    progress(f"Đang tải · {total/1048576:.1f} MB" + (f" · {100*total//size}%" if size else ""))
-        if digest.hexdigest() != info["sha256"]:
+            if reply.status_code == 200:
+                digest = save_stream(reply.iter_content(524288), path, int(reply.headers.get("Content-Length", 0)), progress)
+            elif asset and reply.status_code in (403, 404):
+                digest = private_asset(asset, path, progress)
+            else:
+                raise ValueError(f"Không tải được bộ cài (HTTP {reply.status_code}).")
+        if digest != info["sha256"]:
             raise ValueError("SHA-256 không khớp. Đã hủy cài đặt.")
-        progress("Đã xác minh · Đang giải nén…")
-        unpack(archive, dest)
-        archive.unlink()
-        return {"build":dest.name, "version":info["version"], "message":"Đang mở phiên bản mới…"}
+        with path.open("rb") as stream:
+            if not stream.read(8).startswith(b"MZ" if WINDOWS else b"!<arch>\n"):
+                raise ValueError("Định dạng bộ cài không hợp lệ.")
+        return path
     except Exception:
         shutil.rmtree(dest, ignore_errors=True)
         raise
 
 
-def install(opts, progress):
-    import json
-    import subprocess
-    import time
+# Inno Setup refuses to run while capcap_ui.exe is open. Wait outside the
+# installation directory and relaunch as the original desktop user.
+WINDOWS_INSTALL = r"""
+$ErrorActionPreference = 'Stop'
+try {
+    $app = Get-Process -Id ([int]$env:VD_PID) -ErrorAction SilentlyContinue
+    if ($app -and !$app.WaitForExit(60000)) { throw 'App still running' }
+    if ((Get-FileHash -LiteralPath $env:VD_SETUP -Algorithm SHA256).Hash -ne $env:VD_HASH) { throw 'SHA-256' }
+    $setup = Start-Process -FilePath $env:VD_SETUP -ArgumentList '/SILENT','/NORESTART' -Verb RunAs -Wait -PassThru
+    if ($setup.ExitCode -ne 0) { throw 'Setup failed' }
+} catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show('VietDub update cancelled or failed.')
+} finally {
+    Remove-Item -LiteralPath $env:VD_SETUP -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $env:VD_APP) { Start-Process -FilePath $env:VD_APP }
+}
+"""
 
-    root = Path(opts["updates"])
-    result = stage(opts,progress)
-    dest = root/result["build"]
-    exe = dest/("capcap_ui.exe" if sys.platform == "win32" else "capcap_ui")
-    env = dict(os.environ,VIETDUB_WORKSPACE=opts["workspace"],VIETDUB_EXPECTED=result["version"])
-    progress(result["message"])
-    child = None
+
+def install(opts, progress):
+    path = stage(opts, progress)
+    cleanup = True
     try:
-        flags = {"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if os.name == "nt" else {"start_new_session":True}
-        child = subprocess.Popen([str(exe)],cwd=dest,env=env,stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**flags)
-        deadline = time.monotonic()+25
-        while time.monotonic()<deadline:
-            if child.poll() is not None:
-                break
-            ready = dest/".ready"
-            if ready.exists() and ready.read_text() == result["version"]:
-                ready.unlink()
-                pending = dest/".current"
-                pending.write_text(json.dumps(result),encoding="utf8")
-                pending.replace(root/"current.json")
-                return {"installed":True,"message":"Đã cài VietDub Studio "+result["version"]}
-            time.sleep(.15)
-        raise ValueError("Bản mới không khởi động được. Đã giữ nguyên bản hiện tại.")
-    except Exception:
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.wait()
-        shutil.rmtree(dest,ignore_errors=True)
-        raise
+        progress("Đã xác minh bộ cài. Hãy xác nhận quyền cài đặt trên máy.")
+        env = os.environ.copy()
+        for key in ("VIETDUB_WORKSPACE", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH"):
+            env.pop(key, None)
+        if WINDOWS:
+            shell = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+            env.update(VD_PID=str(os.getppid()), VD_SETUP=str(path), VD_HASH=opts["sha256"],
+                       VD_APP=str(Path(opts["workspace"])/"capcap_ui.exe"))
+            subprocess.Popen([str(shell), "-NoProfile", "-NonInteractive", "-Command", WINDOWS_INSTALL],
+                             cwd=path.parent, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            cleanup = False
+            return {"installerStarted": True}
+        if not Path("/usr/bin/pkexec").is_file():
+            raise ValueError("Thiếu pkexec. Hãy cài pkexec để cập nhật tự động.")
+        for field, expected in (("Package","vietdub"), ("Architecture","amd64"), ("Version",opts["nextVersion"])):
+            check = subprocess.run(["/usr/bin/dpkg-deb","-f",str(path),field], capture_output=True, text=True, env=env)
+            if check.returncode or check.stdout.strip() != expected:
+                raise ValueError("Gói DEB không khớp VietDub, kiến trúc hoặc phiên bản.")
+        result = subprocess.run(["/usr/bin/pkexec","/usr/bin/apt-get","install","--no-remove","-y",str(path)],
+                                cwd="/", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        if result.returncode:
+            raise ValueError("Đã hủy hoặc không cài được DEB. Kiểm tra quyền và trình quản lý gói.")
+        try:
+            subprocess.Popen(["/usr/bin/vietdub"], cwd="/", env=env, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return {"message":"Đã cập nhật. Hãy đóng và mở lại VietDub."}
+        return {"installed":True}
+    finally:
+        if cleanup:
+            shutil.rmtree(path.parent, ignore_errors=True)

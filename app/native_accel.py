@@ -9,7 +9,6 @@ implementation when the Rust extension is not compiled on the current host.
 from __future__ import annotations
 
 import re
-import cv2
 import numpy as np
 
 try:
@@ -28,6 +27,7 @@ _TOPHAT_KERNEL_CACHE: dict[int, np.ndarray] = {}
 
 
 def _vertical_kernel(ksize_y: int) -> np.ndarray:
+    import cv2
     kern = _TOPHAT_KERNEL_CACHE.get(ksize_y)
     if kern is None:
         kern = cv2.getStructuringElement(cv2.MORPH_RECT, (1, ksize_y))
@@ -45,6 +45,7 @@ def compute_subtitle_fingerprint(image: np.ndarray | None) -> np.ndarray:
     if image is None or getattr(image, "size", 0) == 0:
         return np.zeros((1, 1), dtype=bool)
 
+    import cv2
     h, w = image.shape[:2]
     gw = min(_GRID_W, max(1, w))
     gh = min(_GRID_H, max(1, h))
