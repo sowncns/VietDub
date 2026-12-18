@@ -985,19 +985,86 @@ def mix_original_with_dub(
     return output_wav_path
 
 
-def _read_mix_source(path, sample_rate, channels):
-    # Native-rate WAVs can be decoded directly into bounded blocks. Preserve
-    # the existing resampling and multichannel paths for other formats.
+_MIX_READ_BLOCK = 262144
+
+
+def _stream_mix_track(
+    buffer, path, info, sample_rate, channels, *, start, skip, limit, pad_to, gain,
+):
+    """Mix a large, linear mono/stereo source in bounded PCM blocks.
+
+    None means the source needs the existing decoder. After decoding starts,
+    propagate errors instead of falling back over an already mixed prefix.
+    """
+    if info is None or info.channels not in (1, 2) or info.frames <= 0 or info.samplerate <= 0:
+        return None
+    rate = info.samplerate
+    output_frames = (info.frames * sample_rate + rate - 1) // rate
+    max_bytes = int(os.getenv("STUDIO_BUFFER_MB", "128")) * 1024**2
+    if max(info.frames * info.channels, output_frames * channels) * 4 <= max_bytes:
+        return None
+
+    resampler = None
+    if rate != sample_rate:
+        try:
+            from soxr import ResampleStream
+            resampler = ResampleStream(rate, sample_rate, min(info.channels, channels), dtype="float32")
+        except (ImportError, AttributeError, ValueError, RuntimeError):
+            return None
+
     try:
-        info = sf.info(path)
+        source = sf.SoundFile(path)
     except (OSError, RuntimeError):
-        info = None
+        return None
+    with source:
+        expected = max(0, output_frames - skip)
+        if limit:
+            expected = min(expected, limit)
+        if rate == sample_rate and skip and source.seekable():
+            if skip >= info.frames:
+                return buffer, 0
+            source.seek(skip)
+            skip = 0
+
+        mixed = 0
+        block_frames = max(1, min(_MIX_READ_BLOCK, _MIX_READ_BLOCK * rate // sample_rate))
+        while True:
+            block = source.read(block_frames, dtype="float32", always_2d=True)
+            last = len(block) < block_frames or source.tell() >= info.frames
+            if info.channels == 1:
+                block = block[:, 0]
+            elif channels == 1:
+                from media_decode import mean_channels
+                block = mean_channels(block, 1)
+            if resampler is not None:
+                # Start at input frame zero to preserve the one-shot filter phase.
+                block = resampler.resample_chunk(block, last=last)
+            offset = min(skip, len(block))
+            skip -= offset
+            block = block[offset:]
+            if limit:
+                block = block[:limit - mixed]
+            if len(block):
+                if info.channels == 1 and channels == 2:
+                    block = np.repeat(block[:, None], 2, axis=1)
+                end = start + mixed + len(block)
+                required = max(end, start + expected, pad_to)
+                if required > len(buffer):
+                    buffer = _grow_mix(buffer, required)
+                mix_gain(buffer[start + mixed:end], block, gain)
+                mixed += len(block)
+            if last or (limit and mixed == limit):
+                return buffer, mixed
+
+
+def _read_mix_source(path, sample_rate, channels, info):
+    # Preserve existing random access for loops and timeline warps.
     if (info and info.samplerate == sample_rate and info.channels == channels
             and info.frames * channels * 4 > int(os.getenv("STUDIO_BUFFER_MB", "128")) * 1024**2):
         data = _mix_buffer((info.frames, channels) if channels == 2 else info.frames)
         offset = 0
         with sf.SoundFile(path) as source:
-            for block in source.blocks(blocksize=262144, dtype="float32"):
+            for block in source.blocks(blocksize=_MIX_READ_BLOCK, dtype="float32"):
                 data[offset:offset+len(block)] = block
                 offset += len(block)
         return data[:offset]
@@ -1063,9 +1130,34 @@ def mix_audio_tracks(
     base_buffer = _mix_buffer((int(max_end_ms * sample_rate / 1000), *shape))
     has_audio = False
     for raw, path, volume, start_ms, end_ms, source_start_ms in normalized_tracks:
-        audio = _read_mix_source(path, sample_rate, channels)
-        if source_start_ms > 0:
-            source_start_samples = int(source_start_ms * sample_rate / 1000)
+        requested_samples = int((end_ms - start_ms) * sample_rate / 1000) if end_ms > start_ms else 0
+        start_sample = int(start_ms * sample_rate / 1000)
+        source_start_samples = int(source_start_ms * sample_rate / 1000)
+        linear_gain = float(volume / 100.0)
+        if abs(linear_gain - 1.0) <= 0.001:
+            linear_gain = 1.0
+        warps = raw.get("time_warps") or []
+
+        try:
+            info = sf.info(path)
+        except (OSError, RuntimeError):
+            info = None
+        if not warps and not raw.get("loop"):
+            streamed = _stream_mix_track(
+                base_buffer, path, info, sample_rate, channels, start=start_sample,
+                skip=source_start_samples, limit=requested_samples,
+                pad_to=int(end_ms * sample_rate / 1000), gain=linear_gain,
+            )
+            if streamed is not None:
+                base_buffer, render_samples = streamed
+                if render_samples:
+                    render_end_ms = start_ms + int(render_samples * 1000 / sample_rate)
+                    max_end_ms = max(max_end_ms, render_end_ms, end_ms)
+                    has_audio = True
+                continue
+
+        audio = _read_mix_source(path, sample_rate, channels, info)
+        if source_start_samples > 0:
             if source_start_samples < len(audio):
                 audio = audio[source_start_samples:]
             else:
@@ -1073,7 +1165,6 @@ def mix_audio_tracks(
         if len(audio) == 0:
             continue
 
-        warps = raw.get("time_warps") or []
         if warps:
             from app.services.time_warp_service import TimeWarpService
 
@@ -1111,19 +1202,13 @@ def mix_audio_tracks(
                     stretch_into(warped_audio[out_start:out_end], clip)
             audio = warped_audio
 
-        requested_samples = int((end_ms - start_ms) * sample_rate / 1000) if end_ms > start_ms else 0
         loop = bool(raw.get("loop", False)) and requested_samples > len(audio) > 0
         if requested_samples > 0 and len(audio) > requested_samples:
             audio = audio[:requested_samples]
         render_samples = requested_samples if loop else len(audio)
 
-        linear_gain = float(volume / 100.0)
-        if abs(linear_gain - 1.0) <= 0.001:
-            linear_gain = 1.0
-
         render_end_ms = start_ms + int(render_samples * 1000 / sample_rate)
         max_end_ms = max(max_end_ms, render_end_ms, end_ms)
-        start_sample = int(start_ms * sample_rate / 1000)
         end_sample = start_sample + render_samples
         required = max(end_sample, int(max_end_ms * sample_rate / 1000))
         if required > len(base_buffer):

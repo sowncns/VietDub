@@ -321,6 +321,8 @@ Rectangle {
         function onProjectChanged() {
             editor.close()
             lane.stopDrag()
+            lane.heldClip = -1
+            lane.heldCue = -1
             timeline.clearTrack()
             timeline.layerFocus = false
             timeline.past = []
@@ -515,6 +517,30 @@ Rectangle {
         property real pointerX: 0
         property int guide: -1
         property var edges: []
+        // Keep the mouse grab alive even when auto-scroll takes its source offscreen.
+        property int heldClip: -1
+        property int heldCue: -1
+        // Page the overscan window so ordinary scrolling doesn't recheck every row.
+        readonly property real overscan: Math.max(128, width / 4)
+        readonly property int viewportPage: Math.floor(contentX / overscan)
+        readonly property real firstTime: ((viewportPage - 1) * overscan) / Math.max(timeline.scaleMs, 0.000001)
+        readonly property real lastTime: ((viewportPage + 2) * overscan + width) / Math.max(timeline.scaleMs, 0.000001)
+        function nearViewport(start, end) {
+            return end >= firstTime && start <= lastTime
+        }
+        readonly property var visibleSubtitleWindows: {
+            const spans = timeline.app.subtitleWindows
+            // The merged windows are ordered and non-overlapping.
+            let lo = 0, hi = spans.length
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1
+                if (spans[mid].finish < firstTime) lo = mid + 1
+                else hi = mid
+            }
+            let end = lo
+            while (end < spans.length && spans[end].begin <= lastTime) ++end
+            return spans.slice(lo, end)
+        }
         function prepareEdges(index) {
             const points = [0,timeline.viewer.position,timeline.viewer.duration]
             for (const clip of timeline.rows) points.push(clip.offset)
@@ -599,13 +625,43 @@ Rectangle {
             }
         }
         ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AlwaysOn; interactive: true }
-        Row {
+        Rectangle {
+            id: ruler
+            objectName: "timelineRuler"
+            x: lane.contentX
+            width: lane.width; height: 24
+            color: Theme.panelRaised
+            readonly property int stepTime: {
+                const target = 86 / Math.max(timeline.scaleMs, 0.000001)
+                const steps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000,
+                    10000, 15000, 30000, 60000, 120000, 300000, 600000, 900000,
+                    1800000, 3600000, 7200000, 18000000, 43200000, 86400000]
+                return steps.find(ms => ms >= target) || Math.ceil(target / 86400000) * 86400000
+            }
+            readonly property real tickWidth: Math.max(1, stepTime * timeline.scaleMs)
+            readonly property int firstTick: Math.max(0, Math.floor(lane.contentX / tickWidth) - 1)
+            readonly property int tickCount: timeline.viewer.duration > 0 ? Math.ceil(width / tickWidth) + 3 : 1
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
             Repeater {
-                model: 10*timeline.zoom
+                model: ruler.tickCount
                 delegate: Item {
-                    width: lane.width/10; height: 24
-                    Label { x: 4; text: timeline.viewer.clock(index*timeline.viewer.duration/(10*timeline.zoom)); color: Theme.muted; font.family: "Consolas"; font.pixelSize: 11 }
-                    Rectangle { anchors.bottom: parent.bottom; width: 1; height: 7; color: Theme.muted }
+                    readonly property real time: (ruler.firstTick + index) * ruler.stepTime
+                    x: (ruler.firstTick + index) * ruler.tickWidth - lane.contentX
+                    visible: time <= timeline.viewer.duration
+                    width: ruler.tickWidth; height: ruler.height
+                    Label {
+                        x: 5; y: 1
+                        text: timeline.viewer.clock(parent.time) + (ruler.stepTime < 1000
+                            ? "." + String(parent.time % 1000).padStart(3, "0") : "")
+                        color: Theme.text; font.family: "Consolas"; font.pixelSize: 11
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: 1; height: 6; color: Theme.muted }
+                    Rectangle {
+                        x: parent.width / 2
+                        anchors.bottom: parent.bottom
+                        width: 1; height: 3; color: Theme.muted; opacity: 0.5
+                        visible: parent.time + ruler.stepTime / 2 <= timeline.viewer.duration
+                    }
                 }
             }
         }
@@ -625,8 +681,10 @@ Rectangle {
                 height: lane.height
                 property int number: index
                 property var segment: modelData
+                readonly property real visualStart: segment.offset + (moving ? lane.displacement / timeline.scaleMs : 0)
                 Repeater {
-                    model: 2
+                    model: lane.heldClip === pair.number || lane.nearViewport(pair.visualStart,
+                        pair.visualStart + pair.segment.end - pair.segment.start) ? 2 : 0
                     delegate: Rectangle {
                         x: pair.moving ? lane.displacement : 0
                         y: 25 + index*(timeline.trackOrder.length-1)*timeline.trackHeight
@@ -635,7 +693,7 @@ Rectangle {
                         width: Math.max(1,pair.width-1)
                         radius: 3
                         clip: true
-                        color: index ? "#175348" : "#254a80"
+                        color: index ? (picked ? "#216c5e" : "#175348") : (picked ? "#315f9d" : "#254a80")
                         Rectangle {
                             x: 3; y: 3; radius: 1; width: 3; height: parent.height-6
                             color: index ? "#52dcc4" : "#7cb9ff"
@@ -667,6 +725,7 @@ Rectangle {
                             onPressed: mouse => {
                                 timeline.forceActiveFocus()
                                 timeline.viewer.pause()
+                                lane.heldClip = pair.number
                                 if (timeline.pick(pair.number,false,mouse.modifiers)) { action = 0; return }
                                 origin = mouse.x
                                 action = timeline.multiple ? 3 : mode(mouse.x)
@@ -685,9 +744,9 @@ Rectangle {
                                 lane.displacement = Math.max(-pair.x, Math.min(lane.contentWidth-pair.x-pair.width, px-origin))
                                 lane.destination = timeline.viewer.locate((pair.x+px)/timeline.scaleMs)
                             }
-                            onCanceled: lane.stopDrag()
+                            onCanceled: { lane.stopDrag(); lane.heldClip = -1 }
                             onReleased: mouse => {
-                                if (!action) return
+                                if (!action) { lane.heldClip = -1; return }
                                 const px = lane.dragOwner === drag ? lane.pointerX+lane.contentX-pair.x : mapToItem(pair, mouse.x, 0).x
                                 const delta = Math.round((px-origin)/timeline.scaleMs)
                                 const time = Math.max(0,Math.min(timeline.viewer.duration,(pair.x+px)/timeline.scaleMs))
@@ -701,6 +760,7 @@ Rectangle {
                                     timeline.commit(4,i,Math.max(0,pair.segment.start+timeline.viewer.duration-timeline.viewer.sourceLength,Math.min(pair.segment.end-1,pair.segment.start+delta)),i)
                                 else if (action === 5 && delta)
                                     timeline.commit(5,i,Math.min(timeline.viewer.sourceLength,pair.segment.end+timeline.viewer.sourceLength-timeline.viewer.duration,Math.max(pair.segment.start+1,pair.segment.end+delta)),i)
+                                lane.heldClip = -1
                             }
                             Rectangle { visible: drag.pressed && drag.action !== 3; x: drag.mouseX; width: 2; height: parent.height; color: "white" }
                         }
@@ -722,117 +782,128 @@ Rectangle {
         }
         Repeater {
             model: timeline.viewer.controls.layers
-            delegate: Rectangle {
-                id: cue
-                readonly property int tid: timeline.app.trackOf(model)
-                readonly property bool active: grouped || timeline.app.chosen === index
-                readonly property bool grouped: timeline.selectedTrack === tid || (timeline.layerFocus && timeline.picks.includes(index))
-                readonly property bool movable: !timeline.app.lockedTrack(tid) && !locked && timeline.viewer.duration > 0
-                readonly property int leftTime: begin + (grouped && !locked ? timeline.trackDelta : handle.mode === 2 ? 0 : handle.delta)
-                readonly property int rightTime: finish + (grouped && !locked ? timeline.trackDelta : handle.mode === 1 ? 0 : handle.delta)
-                x: leftTime * timeline.scaleMs
-                width: Math.max(1,(rightTime-leftTime)*timeline.scaleMs)
-                y: 25 + timeline.trackOrder.indexOf(tid)*timeline.trackHeight
-                height: timeline.trackHeight-2
-                z: handle.pressed ? 3 : active ? 1 : 0
-                visible: !model.coverSubtitles && begin < timeline.viewer.duration
-                clip: true
-                radius: 4
-                color: kind === 0 ? (active ? "#835bbd" : "#654c90") : "#805732"
-                opacity: shown && !timeline.app.hidden(tid) ? 1 : 0.35
-                border.color: cue.active || handle.containsMouse ? "white" : "transparent"
-                Label {
-                    x: 9; width: Math.max(0,parent.width-18)
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: caption || timeline.app.kinds[kind]
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    color: "white"
-                }
-                Repeater {
-                    model: cue.movable && !cue.grouped && cue.width >= 14 && (cue.active || handle.containsMouse) ? 2 : 0
-                    Rectangle {
-                        x: index ? cue.width-6 : 3
+            delegate: Loader {
+                id: cueSlot
+                readonly property int trackId: timeline.app.trackOf(model)
+                readonly property bool grouped: timeline.selectedTrack === trackId || (timeline.layerFocus && timeline.picks.includes(index))
+                readonly property int groupOffset: grouped && !locked ? timeline.trackDelta : 0
+                active: !model.coverSubtitles && begin < timeline.viewer.duration &&
+                    (lane.heldCue === index || lane.nearViewport(begin + groupOffset, finish + groupOffset))
+                z: lane.heldCue === index ? 3 : grouped || timeline.app.chosen === index ? 1 : 0
+                sourceComponent: Rectangle {
+                    id: cue
+                    readonly property int tid: cueSlot.trackId
+                    readonly property bool active: grouped || timeline.app.chosen === index
+                    readonly property bool grouped: cueSlot.grouped
+                    readonly property bool movable: !timeline.app.lockedTrack(tid) && !locked && timeline.viewer.duration > 0
+                    readonly property int leftTime: begin + (grouped && !locked ? timeline.trackDelta : handle.mode === 2 ? 0 : handle.delta)
+                    readonly property int rightTime: finish + (grouped && !locked ? timeline.trackDelta : handle.mode === 1 ? 0 : handle.delta)
+                    x: leftTime * timeline.scaleMs
+                    width: Math.max(1,(rightTime-leftTime)*timeline.scaleMs)
+                    y: 25 + timeline.trackOrder.indexOf(tid)*timeline.trackHeight
+                    height: timeline.trackHeight-2
+                    clip: true
+                    radius: 4
+                    color: kind === 0 ? (active ? "#835bbd" : "#654c90") : "#805732"
+                    opacity: shown && !timeline.app.hidden(tid) ? 1 : 0.35
+                    border.color: cue.active ? "#efe6ff" : handle.containsMouse ? "#aebfda" : "transparent"
+                    border.width: cue.active ? 2 : 1
+                    Label {
+                        x: 9; width: Math.max(0,parent.width-18)
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 3; height: Math.min(20,cue.height-6); radius: 1
-                        color: "#ece3ff"
+                        text: caption || timeline.app.kinds[kind]
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        color: "white"
                     }
-                }
-                MouseArea {
-                    id: handle
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    preventStealing: true
-                    property bool bypass: false
-                    property bool selecting: false
-                    property bool draggedGroup: false
-                    property int mode: 0
-                    property real origin
-                    property int delta: 0
-                    function edge(px) {
-                        if (cue.grouped) return 0
-                        const grip = Math.min(9,width/3)
-                        return px < grip ? 1 : px > width-grip ? 2 : 0
-                    }
-                    cursorShape: !cue.movable ? Qt.PointingHandCursor :
-                        (pressed ? mode : edge(mouseX)) ? Qt.SizeHorCursor : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                    ToolTip.visible: (containsMouse || pressed) && !editor.visible
-                    ToolTip.delay: pressed ? 0 : 600
-                    ToolTip.text: cue.grouped && timeline.multiple ? "Kéo để di chuyển nhóm đã chọn" : cue.grouped ? "Kéo để dịch thời gian cả dòng" : pressed ? (cue.leftTime/1000).toFixed(3) + " s  –  " + (cue.rightTime/1000).toFixed(3) + " s" : !cue.movable ? "Đã khóa" : kind !== 0 ? "Kéo để di chuyển • Kéo hai mép để chỉnh thời gian" : "Nhấp đúp để sửa • Kéo hai mép để chỉnh thời gian"
-                    onPressed: mouse => {
-                        timeline.forceActiveFocus()
-                        timeline.viewer.pause()
-                        selecting = false
-                        if (timeline.selectedTrack !== cue.tid || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
-                            selecting = timeline.pick(index,true,mouse.modifiers)
-                        if (selecting) return
-                        origin = mapToItem(lane.contentItem,mouse.x,0).x
-                        draggedGroup = false
-                        mode = edge(mouse.x)
-                        if (cue.movable) lane.prepareEdges(index)
-                        delta = 0
-                    }
-                    onPositionChanged: mouse => {
-                        if (!pressed || selecting || !cue.movable || editor.visible) return
-                        bypass = !!(mouse.modifiers & Qt.AltModifier)
-                        lane.pointerX = mapToItem(lane,mouse.x,0).x
-                        updateDrag(lane.pointerX+lane.contentX)
-                    }
-                    function updateDrag(contentX) {
-                        const dx = contentX - origin
-                        if (Math.abs(dx) >= 3) lane.dragOwner = handle
-                        const ms = Math.abs(dx)<3 ? 0 : Math.round(dx/timeline.scaleMs)
-                        if (cue.grouped) {
-                            if (ms) draggedGroup = true
-                            timeline.trackDelta = lane.snap(ms,[begin,finish],Math.min(0,timeline.minShift),Math.max(0,timeline.maxShift),bypass)
-                            return
+                    Repeater {
+                        model: cue.movable && !cue.grouped && cue.width >= 14 && (cue.active || handle.containsMouse) ? 2 : 0
+                        Rectangle {
+                            x: index ? cue.width-6 : 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 3; height: Math.min(20,cue.height-6); radius: 1
+                            color: "#ece3ff"
                         }
-                        const low = mode === 2 ? begin+1-finish : -begin
-                        const high = mode === 1 ? finish-begin-1 : timeline.viewer.duration-finish
-                        delta = lane.snap(ms,mode === 1 ? [begin] : mode === 2 ? [finish] : [begin,finish],low,high,bypass)
                     }
-                    onCanceled: { lane.stopDrag(); delta = 0; timeline.trackDelta = 0 }
-                    onReleased: {
-                        lane.stopDrag()
-                        if (editor.visible || selecting) return
-                        if (cue.grouped && draggedGroup) {
-                            const shift = timeline.trackDelta
-                            timeline.trackDelta = 0
-                            if (timeline.multiple) timeline.movePicked(shift)
-                            else timeline.moveTrack(0,0,shift)
-                            return
+                    MouseArea {
+                        id: handle
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        preventStealing: true
+                        property bool bypass: false
+                        property bool selecting: false
+                        property bool draggedGroup: false
+                        property int mode: 0
+                        property real origin
+                        property int delta: 0
+                        function edge(px) {
+                            if (cue.grouped) return 0
+                            const grip = Math.min(9,width/3)
+                            return px < grip ? 1 : px > width-grip ? 2 : 0
                         }
-                        if (delta && cue.movable) {
-                            const times = {begin:cue.leftTime, finish:cue.rightTime}
+                        cursorShape: !cue.movable ? Qt.PointingHandCursor :
+                            (pressed ? mode : edge(mouseX)) ? Qt.SizeHorCursor : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        ToolTip.visible: (containsMouse || pressed) && !editor.visible
+                        ToolTip.delay: pressed ? 0 : 600
+                        ToolTip.text: cue.grouped && timeline.multiple ? "Kéo để di chuyển nhóm đã chọn" : cue.grouped ? "Kéo để dịch thời gian cả dòng" : pressed ? (cue.leftTime/1000).toFixed(3) + " s  –  " + (cue.rightTime/1000).toFixed(3) + " s" : !cue.movable ? "Đã khóa" : kind !== 0 ? "Kéo để di chuyển • Kéo hai mép để chỉnh thời gian" : "Nhấp đúp để sửa • Kéo hai mép để chỉnh thời gian"
+                        onPressed: mouse => {
+                            timeline.forceActiveFocus()
+                            timeline.viewer.pause()
+                            lane.heldCue = index
+                            selecting = false
+                            if (timeline.selectedTrack !== cue.tid || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                                selecting = timeline.pick(index,true,mouse.modifiers)
+                            if (selecting) return
+                            origin = mapToItem(lane.contentItem,mouse.x,0).x
+                            draggedGroup = false
+                            mode = edge(mouse.x)
+                            if (cue.movable) lane.prepareEdges(index)
                             delta = 0
-                            timeline.app.layers.set(index,times)
-                            timeline.app.persist()
                         }
-                        if (cue.grouped) timeline.clearTrack()
-                        if (index < timeline.app.layers.count) timeline.app.choose(index,true)
+                        onPositionChanged: mouse => {
+                            if (!pressed || selecting || !cue.movable || editor.visible) return
+                            bypass = !!(mouse.modifiers & Qt.AltModifier)
+                            lane.pointerX = mapToItem(lane,mouse.x,0).x
+                            updateDrag(lane.pointerX+lane.contentX)
+                        }
+                        function updateDrag(contentX) {
+                            const dx = contentX - origin
+                            if (Math.abs(dx) >= 3) lane.dragOwner = handle
+                            const ms = Math.abs(dx)<3 ? 0 : Math.round(dx/timeline.scaleMs)
+                            if (cue.grouped) {
+                                if (ms) draggedGroup = true
+                                timeline.trackDelta = lane.snap(ms,[begin,finish],Math.min(0,timeline.minShift),Math.max(0,timeline.maxShift),bypass)
+                                return
+                            }
+                            const low = mode === 2 ? begin+1-finish : -begin
+                            const high = mode === 1 ? finish-begin-1 : timeline.viewer.duration-finish
+                            delta = lane.snap(ms,mode === 1 ? [begin] : mode === 2 ? [finish] : [begin,finish],low,high,bypass)
+                        }
+                        onCanceled: { lane.stopDrag(); delta = 0; timeline.trackDelta = 0; lane.heldCue = -1 }
+                        onReleased: {
+                            lane.stopDrag()
+                            if (editor.visible || selecting) { lane.heldCue = -1; return }
+                            if (cue.grouped && draggedGroup) {
+                                const shift = timeline.trackDelta
+                                timeline.trackDelta = 0
+                                if (timeline.multiple) timeline.movePicked(shift)
+                                else timeline.moveTrack(0,0,shift)
+                                lane.heldCue = -1
+                                return
+                            }
+                            if (delta && cue.movable) {
+                                const times = {begin:cue.leftTime, finish:cue.rightTime}
+                                delta = 0
+                                timeline.app.layers.set(index,times)
+                                timeline.app.persist()
+                            }
+                            if (cue.grouped) timeline.clearTrack()
+                            if (index < timeline.app.layers.count) timeline.app.choose(index,true)
+                            lane.heldCue = -1
+                        }
+                        onDoubleClicked: if (kind === 0 && cue.movable) timeline.editCaption(index)
                     }
-                    onDoubleClicked: if (kind === 0 && cue.movable) timeline.editCaption(index)
                 }
             }
         }
@@ -848,7 +919,7 @@ Rectangle {
                 width: lane.contentWidth
                 opacity: shown && !timeline.app.hidden(2) ? 1 : 0.35
                 Repeater {
-                    model: group.covering ? timeline.app.subtitleWindows : []
+                    model: group.covering ? lane.visibleSubtitleWindows : []
                     delegate: Rectangle {
                         x: modelData.begin * timeline.scaleMs
                         width: Math.max(1,(modelData.finish-modelData.begin)*timeline.scaleMs)
