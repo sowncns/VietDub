@@ -1,0 +1,184 @@
+name: Build and release
+
+# Push a commit to main whose message is only a version, for example "1.0.3".
+# The workflow builds the Linux and Windows update ZIPs and attaches both to a
+# GitHub Release whose tag is that version. Any other commit is ignored.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, for example 1.0.3"
+        required: true
+
+env:
+  # Qt must match the Qt of the originally installed app on each platform.
+  QT_LINUX: "6.12.1"
+  QT_WINDOWS: "6.8.3"
+  # CPython must match the runtime shipped with the originally installed app.
+  PYTHON_VERSION: "3.14"
+  # "true" leaves the release as a draft until you press Publish.
+  RELEASE_DRAFT: "true"
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Read version from the commit message
+        id: version
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            subject="$INPUT_VERSION"
+          else
+            subject=$(printf '%s' "$MESSAGE" | head -n 1 | sed 's/[[:space:]]*$//')
+          fi
+          if [[ "$subject" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)(\ \(#[0-9]+\))?$ ]]; then
+            version="${BASH_REMATCH[1]}"
+            if gh release view "$version" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+              echo "::error::Release $version already exists in $RELEASE_REPO. Use a higher version."
+              exit 1
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "Releasing $version"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "Commit message is not a version, nothing to release."
+          fi
+
+  build-linux:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1-dev
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_LINUX }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtmultimedia
+      - name: Install build tools
+        run: python -m pip install -r desktop_ui/requirements-build.txt numpy ninja
+      - name: Build
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          # Qt 6.12.1 calls a CMake helper it does not define. The shim defines it.
+          cmake -S desktop_ui -B build -G Ninja \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/scripts/qt-preview-compat.cmake" \
+            -DSTUDIO_PROTECTED=ON -DVIETDUB_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target capcap_ui
+          python desktop_ui/package_update.py build "VietDub-$VERSION-linux-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: VietDub-*-linux-x64.zip
+          if-no-files-found: error
+
+  build-windows:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_WINDOWS }}
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          modules: qtmultimedia
+          tools: "tools_mingw1310,qt.tools.win64_mingw1310"
+      - name: Put Qt's MinGW first in PATH
+        run: |
+          mingw="$(cygpath -u "$QT_ROOT_DIR")/../../Tools/mingw1310_64/bin"
+          ls "$mingw/g++.exe"
+          cygpath -w "$(realpath "$mingw")" >> "$GITHUB_PATH"
+      - name: Install Rust targets and build tools
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          python -m pip install -r desktop_ui/requirements-build.txt numpy ninja
+      - name: Build
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          g++ --version | head -n 1
+          cmake -S desktop_ui -B build -G Ninja \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DSTUDIO_PROTECTED=ON -DVIETDUB_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target capcap_ui
+          python desktop_ui/package_update.py build "VietDub-$VERSION-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: VietDub-*-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check ZIPs and create the release
+        run: |
+          cd dist
+          python3 ../desktop_ui/github_release.py --repo "$RELEASE_REPO" VietDub-*.zip | tee ../check.txt
+          {
+            echo "Bản cập nhật cho VietDub Studio $VERSION."
+            echo
+            echo "| Nền tảng | SHA-256 |"
+            echo "|---|---|"
+            for file in VietDub-*.zip; do
+              echo "| $file | $(sha256sum "$file" | cut -d' ' -f1) |"
+            done
+          } > ../notes.md
+          args=()
+          if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ]; then
+            args+=(--target "$GITHUB_SHA")
+          fi
+          if [ "$RELEASE_DRAFT" = "true" ]; then
+            args+=(--draft)
+          fi
+          gh release create "$VERSION" --repo "$RELEASE_REPO" "${args[@]}" \
+            --title "VietDub Studio $VERSION" --notes-file ../notes.md VietDub-*.zip
+          cat ../notes.md >> "$GITHUB_STEP_SUMMARY"

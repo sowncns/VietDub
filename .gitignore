@@ -68,3 +68,6 @@ feedback/*
 
 /app/capcap_rust_accel*.so
 /app/capcap_rust_accel*.pyd
+
+# Output of the VietDub build command
+/buildapp/

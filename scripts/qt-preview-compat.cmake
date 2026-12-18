@@ -1,0 +1,2 @@
+function(_qt_internal_add_qml_enable_preview_finalizer target)
+endfunction()
