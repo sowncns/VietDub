@@ -166,7 +166,7 @@ Dialog {
         if (!source) return ""
         const w = Number(source[1]), h = Number(source[2])
         const ratio = aspectBox.currentIndex > 0 ? aspectBox.currentText.split(":").map(Number) : [w,h]
-        const edge = [0,720,1080,1440,2160][resolutionBox.currentIndex]
+        const edge = [0,720,1080,1440,2160,4320][resolutionBox.currentIndex]
         if (!edge) {
             const x = aspectBox.currentIndex > 0 ? 2*Math.round(h*ratio[0]/ratio[1]/2) : w+w%2
             return x+" × "+(h+h%2)
@@ -352,6 +352,7 @@ Dialog {
             dialogueRoles:requestTask === "context" && rolesBox.checked,
             exportFolder:requestTask === "export" ? exportFolder : "",
             filterLogo:logoBox.checked,smartOCR:smartBox.checked,
+            ocrChunks:[0,1,2,5,10,20,30,40][chunkBox.currentIndex],
             ocrQuality:["fast","balanced","standard","adaptive"][qualityBox.currentIndex],
             rescan:!flow.active && (task === "stt" ? rescanSpeech.checked : rescanBox.checked),
             region:["bottom","top","full","custom"][regionIndex],ocrRect:regionIndex===3 ? host.workspace.ocrRect : [],ai:selectedProvider!==0,
@@ -362,7 +363,9 @@ Dialog {
             originalVolume:flow.active && flow.includeVoice ? flow.sourceVolume : original.value,musicVolume:music.value,voiceVolume:flow.active ? 1 : dub.value,
             music:!file && musicFile.toString() ? decodeURIComponent(musicFile.toString().replace(/^file:\/\/\//,"")) : "",
             aspect:aspectBox.currentText,fit:["fit","blur","fill"][fitBox.currentIndex],
-            fps:[0,24,25,30,50,60][fpsBox.currentIndex],mirror:!file && !!host.workspace.mirror,
+            fps:[0,24,25,30,50,60,90,120][fpsBox.currentIndex],
+            interpolate:interpolateBox.checked && fpsBox.currentIndex > 0,
+            mirror:!file && !!host.workspace.mirror,
             asr:["sensevoice","base","small","medium","large-v3-turbo"][recognizer.currentIndex],
             diarize:diarize.checked,sync:["off","smart","timeline","force"][syncBox.currentIndex],
             engine:engineBox.currentIndex ? "vieneu" : "omnivoice",voiceLabel:voiceLabel.text,transcript:transcript.text,
@@ -370,7 +373,7 @@ Dialog {
             enhance:["standard","advanced","anime","general","temporal"][enhancement.currentIndex],
             aiScale:[4,2][aiScale.currentIndex], aiDevice:["auto","cpu","gpu"][jobSettings.preferredAiDevice],precision:half.checked && half.enabled ? "fp16" : "fp32",
             encoder:encoder.currentIndex ? "nvenc" : "cpu", compression:["balanced","high","small"][compression.currentIndex],
-            denoise:denoise.value, height:[0,720,1080,1440,2160][resolutionBox.currentIndex],
+            denoise:denoise.value, height:[0,720,1080,1440,2160,4320][resolutionBox.currentIndex],
             voice:(flow.active ? flow.includeVoice : mix.checked) && !file ? (host.workspace.voicePath || "") : ""}, file || "")
     }
     property var currentExport: null
@@ -719,6 +722,18 @@ Dialog {
                     ComboBox { id: qualityBox; Layout.fillWidth: true; model: jobs.qualityNames }
                     CheckBox { id: rescanBox; text: "Quét lại từ đầu" }
                 }
+                RowLayout {
+                    visible: jobs.task==="ocr" || jobs.task==="hybrid"
+                    Label { text: "OCR song song · 10 giây/đoạn" }
+                    ComboBox {
+                        id: chunkBox
+                        objectName: "ocrChunks"
+                        Layout.fillWidth: true
+                        model: ["Tự động", "Tắt", "2 đoạn", "5 đoạn", "10 đoạn", "20 đoạn", "30 đoạn", "40 đoạn"]
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Dùng CUDA. Số đoạn chạy cùng lúc tùy RAM và VRAM trống."
+                    }
+                }
                 Label {
                     visible: regionBox.visible && qualityBox.currentIndex === 0
                     text: "Chữ nhỏ hoặc bị thiếu? Chọn Cân bằng hoặc Tiêu chuẩn."
@@ -832,7 +847,7 @@ Dialog {
                         : jobs.task==="split" ? "Mỗi đoạn trên dòng thời gian sẽ thành một tệp MP4 gốc riêng."
                         : jobs.task==="join" ? "Nối video đã chọn vào cuối bản cắt gốc." : "Thay âm thanh bản cắt gốc bằng tệp đã chọn."
                 }
-                ComboBox { id: resolutionBox; Layout.fillWidth: true; visible: jobs.outputSettings; model: ["H.264 · Kích thước gốc","720p","1080p","2K · 1440p","4K · 2160p"] }
+                ComboBox { id: resolutionBox; Layout.fillWidth: true; visible: jobs.outputSettings; model: ["H.264 · Kích thước gốc","720p","1080p","2K · 1440p","4K · 2160p","8K · 4320p · HEVC"] }
                 Label { visible: jobs.outputSettings; text: "Đầu ra  " + jobs.pixels; font.bold: true }
                 Label { visible: jobs.outputSettings; text: "Tăng cường chất lượng video" }
                 ComboBox {
@@ -883,7 +898,12 @@ Dialog {
                 RowLayout {
                     visible: jobs.outputSettings && jobs.task!=="frame"
                     ComboBox { id: compression; Layout.fillWidth: true; model: ["Cân bằng","Nét cao","Tệp nhỏ"] }
-                    ComboBox { id: encoder; Layout.fillWidth: true; model: jobs.hardware.nvenc ? ["CPU · x264","NVIDIA · NVENC"] : ["CPU · x264"] }
+                    ComboBox {
+                        id: encoder
+                        Layout.fillWidth: true
+                        readonly property string codec: resolutionBox.currentIndex === 5 ? "H.265" : "H.264"
+                        model: jobs.hardware.nvenc ? ["CPU · "+codec,"NVIDIA · NVENC "+codec] : ["CPU · "+codec]
+                    }
                 }
                 Label {
                     visible: jobs.task === "export" && !jobs.host.license.active
@@ -905,10 +925,19 @@ Dialog {
                 }
                 RowLayout {
                     visible: jobs.media
-                    ComboBox { id: fpsBox; model: ["FPS gốc","24 FPS","25 FPS","30 FPS","50 FPS","60 FPS"] }
+                    ComboBox { id: fpsBox; model: ["FPS gốc","24 FPS","25 FPS","30 FPS","50 FPS","60 FPS","90 FPS","120 FPS"] }
                     CheckBox { text: "Lật ngang"; checked: !!jobs.host.workspace.mirror; enabled: !jobs.host.lockedTrack(0); onToggled: jobs.host.flip("mirror") }
                     Button { text: "Thêm nhạc"; onClicked: musicPicker.open() }
                     Button { text: "Bỏ nhạc"; enabled: !!jobs.musicFile.toString(); onClicked: jobs.musicFile="" }
+                }
+                CheckBox {
+                    id: interpolateBox
+                    visible: jobs.outputSettings
+                    enabled: fpsBox.currentIndex > 0
+                    checked: true
+                    text: enabled ? "Nội suy AI · RIFE khi tăng FPS" : "Nội suy AI · Chọn FPS cao hơn nguồn"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Tạo khung hình trung gian trước khi tăng nét. Lần đầu tải mô hình 22,7 MB."
                 }
                 Label { visible: jobs.media && !!jobs.musicFile.toString(); text: jobs.musicFile.toString(); elide: Text.ElideMiddle; Layout.fillWidth: true }
                 GridLayout {

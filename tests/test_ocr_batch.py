@@ -8,6 +8,22 @@ import ocr_batch as batch
 
 
 class BatchTests(unittest.TestCase):
+    def test_parallel_windows_preserve_timestamps_and_partial_tail(self):
+        import threading
+        barrier = threading.Barrier(2, timeout=5)
+        rows = [(3.5, "ocr", 1), (12.5, "repeat", None), (13.5, "ocr", 2),
+                (18.5, "blank", None), (23.5, "ocr", 3)]
+        def recognize(group):
+            if group[0][0] < 23.5:
+                barrier.wait()
+            return group, {}
+        result = list(batch.parallel_chunks(iter(rows), 3.5, recognize, 2, print, None, False))
+        self.assertEqual([group for group, _ in result], [rows[:2], rows[2:4], rows[4:]])
+
+    def test_parallel_cancel_before_dispatch(self):
+        with self.assertRaises(InterruptedError):
+            list(batch.parallel_chunks([(0, "ocr", 1)], 0, self.fail, 10, print, lambda: True, True))
+
     def test_limits(self):
         for gb, expected in [(4, 2), (6, 4), (8, 8), (12, 16), (24, 16)]:
             self.assertEqual(batch.batch_limit(gb*1024 - 1024, gb*1024, 8192, 224), expected)

@@ -421,11 +421,7 @@ class WindowsMediaOcrEngine:
             return WindowsMediaOcrResult([])
 
 
-def _use_cpu_recognition(variant):
-    """Use mixed execution only on measured single-GPU configurations."""
-    fast_v4 = variant == "PP-OCRv4" and os.getenv("STUDIO_PERFORMANCE_MODE") == "3"
-    if not fast_v4 and variant != "PP-OCRv6":
-        return False
+def _single_gpu():
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
@@ -433,13 +429,22 @@ def _use_cpu_recognition(variant):
         )
         rows = result.stdout.strip().splitlines()
         if len(rows) != 1:
-            return False
+            return "", 0
         name, memory = rows[0].rsplit(",", 1)
-        if fast_v4:
-            return bool(re.search(r"\bGTX 1650 with Max-Q Design$", name.strip(), re.I)) and 3900 <= int(memory) <= 4096
-        return bool(re.search(r"\bRTX 2060$", name.strip(), re.I)) and 5900 <= int(memory) <= 6144
+        return name.strip(), int(memory)
     except (OSError, subprocess.SubprocessError, ValueError):
+        return "", 0
+
+
+def _use_cpu_recognition(variant, gpu=None):
+    """Use mixed execution only on measured single-GPU configurations."""
+    fast_v4 = variant == "PP-OCRv4" and os.getenv("STUDIO_PERFORMANCE_MODE") == "3"
+    if not fast_v4 and variant != "PP-OCRv6":
         return False
+    name, memory = gpu or _single_gpu()
+    if fast_v4:
+        return bool(re.search(r"\bGTX 1650 with Max-Q Design$", name, re.I)) and 3900 <= memory <= 4096
+    return bool(re.search(r"\bRTX 2060$", name, re.I)) and 5900 <= memory <= 6144
 
 
 def _configure_ocr_sessions(engine, variant):
@@ -455,7 +460,15 @@ def _configure_ocr_sessions(engine, variant):
     # CUDA and switch the recognition session once before publishing the engine.
     detector = engine.text_det.session.session
     recognizer = engine.text_rec.session.session
-    mixed_card = _use_cpu_recognition(variant)
+    gpu = _single_gpu() if variant == "PP-OCRv6" else None
+    mixed_card = _use_cpu_recognition(variant, gpu)
+    # On the 5060 Ti, cuDNN heuristic selection stalls on every change of
+    # text width. Keep the detector's fixed-shape kernels unchanged.
+    if (gpu and gpu[0].endswith("RTX 5060 Ti")
+            and recognizer.get_providers()[0] == "CUDAExecutionProvider"):
+        import onnxruntime as ort
+        ort.set_default_logger_severity(3)
+        recognizer.set_providers([("CUDAExecutionProvider", {"cudnn_conv_algo_search": "DEFAULT"})])
     engine._studio_fast_strip = mixed_card and variant == "PP-OCRv4"
     # High performance prioritizes CUDA on both stages. The measured mixed
     # mode remains available with OCR_FORCE_CUDA_REC=0.
@@ -540,6 +553,8 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
         # a PyInstaller bundle and can surface as a generic "No such file or
         # directory" error in the OCR Translator worker.
         cpu_threads = min(int(os.getenv("STUDIO_THREADS", "8")), 8, max(2, (os.cpu_count() or 4) // 2))
+        if os.getenv("STUDIO_PERFORMANCE_MODE") == "4":
+            cpu_threads = max(1, min(int(os.getenv("STUDIO_THREADS", "4")), os.cpu_count() or 1))
         base_params = {
             "Global.log_level": "error",
             "Global.model_root_dir": models_dir,
@@ -563,6 +578,9 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
                 engine = RapidOCR(params={
                     **base_params,
                     "EngineConfig.onnxruntime.use_cuda": True,
+                    # Subtitle crops change shape frequently. Avoid benchmarking
+                    # every cuDNN convolution for each new input size.
+                    "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "HEURISTIC",
                 })
                 try:
                     engine(np.zeros((32, 128, 3), dtype=np.uint8), use_cls=False)
@@ -996,7 +1014,7 @@ def ocr_frame(engine, image, profiling=None, *, detector_size=None, language="au
     text_score = float(os.getenv("OCR_TEXT_SCORE", "0.6"))
     # winocr creates a fresh native OcrEngine for each call. Only the shared
     # RapidOCR detector needs serialization while its settings are overridden.
-    with nullcontext() if isinstance(engine, WindowsMediaOcrEngine) else _get_lock():
+    with nullcontext() if isinstance(engine, WindowsMediaOcrEngine) or getattr(engine, "_chunk_private", False) is True else _get_lock():
         # The engine is also shared with the region finder and frame translator.
         # Neither should inherit the subtitle scan's temporary detector settings.
         detector = getattr(engine, "text_det", None)
@@ -1309,6 +1327,41 @@ def _scan_inputs(samples, engine, stats, size, language, smart, progress):
             source.close()
 
 
+def _chunk_engine(engine):
+    # Share the initialized ONNX sessions only. RapidOCR mutates its parameters,
+    # preprocessing buffers and model locks, so each worker owns those objects.
+    import copy
+    memo = {id(m.session.session): m.session.session for m in (engine.text_det, engine.text_rec)}
+    memo.update({id(v): threading.Lock() for v in vars(engine).values()
+                 if isinstance(v, type(threading.Lock()))})
+    local = copy.deepcopy(engine, memo)
+    if getattr(local.text_det, "_capcap_reusable_preprocess", False):
+        del local.text_det.get_preprocess
+        del local.text_det._capcap_reusable_preprocess
+        _enable_reusable_detector_preprocess(local)
+    local._chunk_private = True
+    return local
+
+
+def _parallel_ocr(samples, engine, profiling, size, language, quality, smart,
+                  start, limit, report, cancel, automatic):
+    from ocr_batch import parallel_chunks
+    state = threading.local()
+
+    def recognize(rows):
+        if not hasattr(state, "engine"):
+            state.engine = _chunk_engine(engine)
+        stats = dict(crop_preprocess=0., ocr_inference=0., ocr_inference_samples=[], postprocess=0.)
+        results = list(_ordered_ocr_frames(iter(rows), state.engine, 1, stats, size, language,
+                                            quality=quality, smart=smart))
+        return results, stats
+
+    for rows, stats in parallel_chunks(samples, start, recognize, limit, report, cancel, automatic):
+        for key, value in stats.items():
+            profiling[key] += value
+        yield from rows
+
+
 def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None, smart=False, progress=None):
     """Bound lookahead and deliver all frames, including skips, in source order."""
     if workers == 1:
@@ -1316,7 +1369,8 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
                     if detector_size == DETECTOR_SIZES["adaptive"] and ocr_quality(quality) == "adaptive"
                     else None)
         anchor = None
-        tune = (not adaptive and detector_size and os.getenv("STUDIO_PERFORMANCE_MODE") == "3"
+        tune = (not adaptive and detector_size and os.getenv("STUDIO_PERFORMANCE_MODE") in ("3", "4")
+                and getattr(engine, "_chunk_private", False) is not True
                 and os.getenv("OCR_AUTO_BATCH", "1") != "0"
                 and getattr(engine, "_studio_cuda_detector", False) is True)
         frames = (_scan_inputs(samples, engine, profiling, detector_size, language, smart, progress)
@@ -1694,14 +1748,31 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 kind = gate.classify(cropped)
                 yield timestamp, kind, cropped if kind == "ocr" else None
 
+        chunks = int(kwargs.get("ocr_chunks", 1))
+        limit = 1
+        if (chunks != 1 and detector_size and effective_end-start_seconds > 10
+                and getattr(ocr_engine, "_studio_cuda_detector", False) is True):
+            from ocr_batch import chunk_capacity
+            limit = min(chunks or 40, chunk_capacity(detector_size, fps),
+                        math.ceil((effective_end-start_seconds)/10))
         if remote:
             from ocr_postgres import remote_frames
-            scanned = remote_frames(samples(), quality, language, profiling, kwargs.get("is_canceled"))
+            output_frames = remote_frames(samples(), quality, language, profiling, kwargs.get("is_canceled"))
+        elif limit > 1:
+            def report(text):
+                if on_progress:
+                    on_progress(0, text, "")
+                else:
+                    print(text)
+            report(f"OCR · Tối đa {limit} đoạn song song × 10 giây")
+            output_frames = _parallel_ocr(samples(), ocr_engine, profiling, detector_size, language,
+                                          quality, kwargs.get("smart_ocr", False), start_seconds,
+                                          limit, report, kwargs.get("is_canceled"), chunks == 0)
         else:
-            scanned = _ordered_ocr_frames(
+            output_frames = _ordered_ocr_frames(
                 samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
-                smart=kwargs.get("smart_ocr", False), progress=on_progress)
-        for timestamp, kind, result in scanned:
+                smart=kwargs.get("smart_ocr",False), progress=on_progress)
+        for timestamp, kind, result in output_frames:
             if kwargs.get("is_canceled") and kwargs["is_canceled"]():
                 raise InterruptedError("canceled")
             sampled_count += 1

@@ -1,7 +1,60 @@
 """Bounded frame read-ahead and per-scan calibration for RapidOCR."""
 from concurrent.futures import ThreadPoolExecutor
-from itertools import islice
+from itertools import groupby, islice
+import math
+import os
 import time
+
+
+def chunk_capacity(side, fps):
+    from services.studio_memory import gpu_usage, psutil, MB
+    gpu = gpu_usage()
+    if not gpu or not psutil:
+        return 1
+    free = gpu[2] - gpu[1]
+    ram = psutil.virtual_memory().available // MB
+    if os.getenv("STUDIO_PERFORMANCE_MODE") == "4":
+        free = min(free, int(os.getenv("STUDIO_OCR_VRAM_MB", "4096")))
+        ram = min(ram, int(os.getenv("STUDIO_OCR_RAM_MB", "4096")))
+    # Allow for simultaneous detector tensors and a full 10s of BGR crops.
+    cost = 288 if side <= 224 else 640 if side <= 416 else 1536
+    return max(1, min(40, (free-1024)//cost, (ram-512)//(64+math.ceil(30*fps))))
+
+
+def parallel_chunks(samples, start, recognize, limit, report, cancel, automatic):
+    """Decode once. Parallelize 10s windows, committing results in timeline order."""
+    groups = groupby(samples, lambda row: math.floor((row[0]-start)/10 + 1e-8))
+    trials = iter(n for n in (2, 5, 10, 20, 30, 40) if n <= limit)
+    best, speed = min(limit, 10), 0
+    width = next(trials, best) if automatic else limit
+    with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="OCR-10s") as pool:
+        while True:
+            jobs = []
+            for _, group in islice(groups, width):
+                if cancel and cancel():
+                    raise InterruptedError("canceled")
+                rows = list(group)
+                def run(rows=rows):
+                    began = time.perf_counter()
+                    return recognize(rows), began, time.perf_counter()
+                jobs.append(pool.submit(run))
+            if not jobs:
+                return
+            completed = [job.result() for job in jobs]
+            if automatic and len(jobs) == width:
+                count = sum(row[1] == "ocr" for (results, _), _, _ in completed for row in results)
+                elapsed = max(r[2] for r in completed) - min(r[1] for r in completed)
+                rate = count / max(.001, elapsed)
+                if rate > speed:
+                    best, speed = width, rate
+                report(f"OCR · {width} đoạn × 10 giây · {rate:.1f} ảnh/giây")
+                width = next(trials, None)
+                if width is None:
+                    automatic = False
+                    width = best
+                    report(f"OCR · Chọn {best} đoạn song song")
+            for result, _, _ in completed:
+                yield result
 
 
 def batch_limit(free_mb, total_mb, ram_mb, side):
@@ -23,7 +76,11 @@ def capacity(side):
         ram_mb = psutil.virtual_memory().available // MB
     except (OSError, psutil.Error):
         return 1
-    return batch_limit(gpu[2] - gpu[1], gpu[2], ram_mb, side)
+    free_mb = gpu[2] - gpu[1]
+    if os.getenv("STUDIO_PERFORMANCE_MODE") == "4":
+        ram_mb = min(ram_mb, int(os.getenv("STUDIO_OCR_RAM_MB", "4096")))
+        free_mb = min(free_mb, int(os.getenv("STUDIO_OCR_VRAM_MB", "4096")))
+    return batch_limit(free_mb, gpu[2], ram_mb, side)
 
 
 def prefetch(samples, depth):

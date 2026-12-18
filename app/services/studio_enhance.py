@@ -284,7 +284,17 @@ class Restorer:
                 self.progress("Thiếu bộ nhớ · giảm ô xuống", self.tile)
 
 
-def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration):
+class _PipeReader:
+    """Expose only sequential reads to PyAV, even on Windows pipe handles."""
+
+    def __init__(self, pipe):
+        self.read = pipe.read
+
+    def seekable(self):
+        return False
+
+
+def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration, source_rate=None, rife=None):
     """Use timestamps from FFmpeg's rotated, trimmed stream, with bounded buffering."""
     import av
     import subprocess
@@ -340,12 +350,24 @@ def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration):
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
             ) as proc:
                 try:
-                    with av.open(proc.stdout, format="nut") as source:
-                        for frame in source.decode(video=0):
+                    with av.open(_PipeReader(proc.stdout), format="nut") as source:
+                        frames = ((left - start + float(f.pts * f.time_base), f.to_ndarray(format="rgb24"))
+                                  for f in source.decode(video=0))
+                        if rife is not None:
+                            from services.studio_rife import interpolate
+                            frames = interpolate(frames, rife, int(opts["fps"]), left-start, right-start, source_rate)
+                        for stamp, image in frames:
                             if stream is None:
-                                rate = source.streams.video[0].average_rate or Fraction(
-                                    opts.get("fps") or 25
-                                )
+                                # The pipe contains source frames. FFmpeg converts
+                                # to the requested output rate after restoration.
+                                try:
+                                    rate = Fraction(source_rate or 0)
+                                except (ValueError, ZeroDivisionError):
+                                    rate = 0
+                                if rate <= 0:
+                                    rate = source.streams.video[0].average_rate or Fraction(25)
+                                if rife is not None:
+                                    rate = Fraction(int(opts["fps"]))
                                 stream = output.add_stream("rawvideo", rate=rate)
                                 (
                                     stream.codec_context.width,
@@ -353,13 +375,11 @@ def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration):
                                 ) = size
                                 stream.codec_context.pix_fmt = "rgb24"
                                 stream.codec_context.time_base = Fraction(1, 90000)
-                            image = frame.to_ndarray(format="rgb24")
-                            if opts["enhance"] == "temporal":
+                            if opts.get("enhance") == "temporal":
                                 image, previous = stabilize(previous, image), image
                             out = av.VideoFrame.from_ndarray(
-                                restorer.restore(image, size), format="rgb24"
+                                restorer.restore(image, size) if restorer else image, format="rgb24"
                             )
-                            stamp = left - start + float(frame.pts * frame.time_base)
                             out.pts = round(stamp * 90000)
                             out.time_base = Fraction(1, 90000)
                             output.mux(stream.encode(out))

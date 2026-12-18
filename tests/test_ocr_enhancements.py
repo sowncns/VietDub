@@ -245,6 +245,17 @@ class TestOcrEnhancements(unittest.TestCase):
         rec.set_providers.assert_called_once_with(["CPUExecutionProvider"])
         det.set_providers.assert_not_called()
 
+    @patch.dict("sys.modules", {"onnxruntime": MagicMock()})
+    @patch("ocr_processor._single_gpu", return_value=("NVIDIA GeForce RTX 5060 Ti", 16311))
+    def test_variable_width_recognition_keeps_cuda(self, gpu):
+        engine = MagicMock()
+        rec = engine.text_rec.session.session
+        rec.get_providers.return_value = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        ocr_processor._configure_ocr_sessions(engine, "PP-OCRv6")
+        rec.set_providers.assert_called_once_with(
+            [("CUDAExecutionProvider", {"cudnn_conv_algo_search": "DEFAULT"})])
+        engine.text_det.session.session.set_providers.assert_not_called()
+
     @patch("ocr_processor.subprocess.run")
     def test_unverified_hardware_keeps_existing_providers(self, run):
         for report in ("RTX 3060, 6144", "RTX 2060, 12288", "RTX 2060 SUPER, 8192",

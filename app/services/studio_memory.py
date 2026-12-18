@@ -105,6 +105,9 @@ class Monitor:
         available = psutil.virtual_memory().available // MB if psutil else 3072
         self.policy = plan(self.options, available, self.gpu)
         p = self.policy
+        if p["mode"] == 4:
+            os.environ["STUDIO_OCR_RAM_MB"] = str(max(1, int(self.options.get("ram", 4))) * 1024)
+            os.environ["STUDIO_OCR_VRAM_MB"] = str(max(1, int(self.options.get("vram", 4))) * 1024)
         os.environ.update(STUDIO_PERFORMANCE_MODE=str(p["mode"]),
                           STUDIO_THREADS=str(p["threads"]), STUDIO_BATCH=str(p["batch"]),
                           STUDIO_BUFFER_MB=str(p["buffer"]), OMP_NUM_THREADS=str(p["threads"]),

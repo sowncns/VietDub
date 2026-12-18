@@ -239,13 +239,22 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
     from app.output_geometry import resolve_output_dimensions
     from app.video_layout import geometry, filter_chain
     enhance = opts.get("enhance","standard") if not (clean or audio_only) else "standard"
-    ai = enhance in ("anime","general","temporal")
+    upscale_ai = enhance in ("anime","general","temporal")
+    target = int(opts.get("fps") or 0)
+    from fractions import Fraction
+    try:
+        source_fps = Fraction(stream.get("avg_frame_rate") or "0")
+    except (ValueError, ZeroDivisionError):
+        source_fps = 0
+    interpolate = (opts.get("interpolate") and not clean and job["task"] in ("export","preview")
+                   and target in (24,25,30,50,60,90,120) and target > source_fps)
+    ai = upscale_ai or interpolate
     feed = None
     aspect = opts.get("aspect","source")
     custom = aspect in ("16:9","9:16","1:1","4:5") and not clean and not audio_only
     edge = int(opts.get("height",0)) if not clean and not audio_only else 0
     mode = "fill" if opts.get("fit")=="fill" else "fit"
-    if edge in (720,1080,1440,2160):
+    if edge in (720,1080,1440,2160,4320):
         cw,ch = resolve_output_dimensions(w,h,edge,aspect if custom else "source",upscale=True)
     elif custom:
         rx,ry = map(int,aspect.split(":"))
@@ -275,13 +284,18 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
     inputs = 1
     if ai:
         from services.studio_enhance import Restorer, pipe_video
-        restore = Restorer(ROOT, opts, progress)
-        scale = min(int(opts.get("aiScale") or 4),4,max(1,max(dw/w,dh/h)))
+        restore = Restorer(ROOT, opts, progress) if upscale_ai else None
+        rife = None
+        if interpolate:
+            from services.studio_rife import Rife
+            rife = Rife(ROOT, opts.get("aiDevice","auto"), progress)
+        scale = min(int(opts.get("aiScale") or 4),4,max(1,max(dw/w,dh/h))) if upscale_ai else 1
         if scale < 1:
             raise ValueError("Mức phóng đại không hợp lệ.")
         size = (max(2,round(w*scale)),max(2,round(h*scale)))
         def feed(sink):
-            pipe_video(FFMPEG,job,restore,size,progress,sink,float(probe["format"].get("duration") or 0))
+            pipe_video(FFMPEG,job,restore,size,progress,sink,float(probe["format"].get("duration") or 0),
+                       source_rate=source_fps, rife=rife)
         args += ["-f","nut","-i","pipe:0"]
         inputs = 2
         offset = max(0,int(opts.get("position",0)))/1000 if job["task"] in ("preview","frame") else 0
@@ -405,8 +419,12 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
         args += ["-map",key if ":" in key else f"[{key}]"]
     if job["task"] in ("preview","frame") and not clean:
         args += ["-ss",str(max(0,int(opts.get("position",0)))/1000),"-t","5"]
-    if not clean and int(opts.get("fps",0)) in (24,25,30,50,60):
+    if not clean and int(opts.get("fps",0)) in (24,25,30,50,60,90,120):
         args += ["-r",str(int(opts["fps"]))]
+    elif ai and job["task"] != "frame":
+        # A live NUT pipe may have no average frame rate. Preserve the
+        # restored frame timestamps instead of converting to FFmpeg's default.
+        args += ["-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000"]
     if audio_only:
         if speech:
             args += ["-ar","16000","-ac","1"]
@@ -415,13 +433,17 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
         args += ["-frames:v","1","-an",str(output)]
     else:
         quality = {"small":23,"high":16,"balanced":18}.get(opts.get("compression"),18)
-        encoder = ["-c:v","libx264","-preset","veryfast","-crf",str(quality)]
+        hevc = edge == 4320
+        encoder = ["-c:v","libx265" if hevc else "libx264","-preset","veryfast","-crf",str(quality)]
         if not clean and opts.get("encoder")=="nvenc":
-            encoder = ["-c:v","h264_nvenc","-preset","p5","-rc","vbr","-cq",str(quality),"-b:v","0"]
-            test = subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=s=256x256","-frames:v","1",
+            encoder = ["-c:v","hevc_nvenc" if hevc else "h264_nvenc","-preset","p5","-rc","vbr","-cq",str(quality),"-b:v","0"]
+            probe_size = f"{cw}x{ch}" if hevc else "256x256"
+            test = subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i",f"color=s={probe_size}","-frames:v","1",
                                    *encoder,"-f","null","-"],capture_output=True,timeout=12)
             if test.returncode:
-                raise ValueError("NVENC không khả dụng. Chọn CPU (libx264) để xuất.")
+                raise ValueError("NVENC không khả dụng cho độ phân giải này. Chọn CPU để xuất.")
+        if hevc:
+            encoder += ["-tag:v", "hvc1"]
         args += encoder + ["-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
     if os.getenv("STUDIO_THREADS"):
         threads = os.environ["STUDIO_THREADS"]
@@ -605,7 +627,8 @@ def _read_ocr(job, speech_job=None):
         os.environ["OCR_SUBTITLE_RECT"] = ",".join(map(str, rect))
     stat = Path(video).stat()
     smart = quality in ("standard","balanced") and opts.get("smartOCR", True)
-    key = [3, smart, os.getenv("STUDIO_PERFORMANCE_MODE"), str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
+    chunks = int(opts.get("ocrChunks", 0))
+    key = [4, chunks, smart, os.getenv("STUDIO_PERFORMANCE_MODE"), str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
            opts["source"], opts["region"], quality, module_file("ocr_processor").stat().st_mtime_ns,
            module_file("ocr_batch").stat().st_mtime_ns,
            sorted((k,v) for k,v in os.environ.items() if k.startswith("OCR_"))]
@@ -635,7 +658,7 @@ def _read_ocr(job, speech_job=None):
         end = finish / 1000 if finish is not None else None
         rows = transcribe_video_ocr(video, language=opts["source"], region=opts["region"],
             ocr_backend="rapidocr", ocr_quality=quality, start_seconds=start, end_seconds=end,
-            smart_ocr=smart, is_canceled=check_speech,
+            smart_ocr=smart, is_canceled=check_speech, ocr_chunks=chunks,
             on_progress=progress, on_regions=lambda t,boxes: frames.append((offset+t-start,boxes)))
         for row in rows:
             left = max(start, row["start"])

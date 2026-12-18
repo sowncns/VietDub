@@ -7,6 +7,15 @@ from desktop_ui import worker
 from services import studio_enhance as enhance
 
 
+def test_ai_pipe_does_not_expose_seek():
+    import io
+
+    pipe = enhance._PipeReader(io.BytesIO(b"frame"))
+    assert not pipe.seekable()
+    assert not hasattr(pipe, "seek")
+    assert pipe.read(5) == b"frame"
+
+
 @pytest.mark.parametrize(
     "width,height,rotation,aspect,edge,expected",
     [
@@ -16,6 +25,8 @@ from services import studio_enhance as enhance
         (1920, 1080, 0, "9:16", 2160, "2160:3840"),
         (1280, 720, 0, "4:5", 1080, "1080:1350"),
         (1280, 720, 0, "1:1", 720, "720:720"),
+        (1280, 720, 0, "source", 4320, "7680:4320"),
+        (720, 1280, 0, "source", 4320, "4320:7680"),
     ],
 )
 def test_layout_precedes_effects_and_text(

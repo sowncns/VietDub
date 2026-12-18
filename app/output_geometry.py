@@ -64,7 +64,8 @@ def resolve_output_dimensions(src_w, src_h, quality="source", canvas="source", *
         sizes = {"720":720, "720p":720, "hd":720, "1080":1080, "1080p":1080,
                  "fullhd":1080, "fhd":1080, "full hd":1080, "full":1080,
                  "1440":1440, "1440p":1440, "2k":1440, "qhd":1440,
-                 "2160":2160, "2160p":2160, "4k":2160, "uhd":2160}
+                 "2160":2160, "2160p":2160, "4k":2160, "uhd":2160,
+                 "4320":4320, "4320p":4320, "8k":4320}
         edge = sizes.get(quality)
         if edge is None:
             return None, None
