@@ -223,7 +223,14 @@ def _decode(audio, on_progress):
 
     total_samples = len(audio)
     total_duration = float(total_samples) / 16000.0
-    segments = get_speech_segments(audio, 16000)
+    def report_scan(percent, seconds):
+        try:
+            on_progress(0, f"Silero VAD · Tìm giọng nói {percent}% "
+                           f"({_format_time_hms(seconds)} / {_format_time_hms(total_duration)})")
+        except Exception:
+            pass  # Progress reporting must not interrupt transcription.
+
+    segments = get_speech_segments(audio, 16000, on_scan=report_scan if on_progress else None)
     total_segs = len(segments)
     results = []
     pad_samples = int(0.18 * 16000)  # 180ms speech pad to protect initial/final consonants

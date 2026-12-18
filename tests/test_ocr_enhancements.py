@@ -15,6 +15,53 @@ import ocr_processor
 
 
 class TestOcrEnhancements(unittest.TestCase):
+    def test_fast_strip_confidence_and_fallback(self):
+        class Lines(list):
+            regions = [("one", .5, .5, .2, .2)]
+        crop = np.zeros((100, 600, 3), np.uint8)
+        engine = MagicMock(_studio_fast_strip=True)
+        for quick, sizes in [((Lines(["one"]), [.99]), [224]),
+                             ((Lines(["one"]), [.8]), [224,736]),
+                             (([], []), [224,736]),
+                             ((["a","b"], [.99,.99]), [224,736])]:
+            with patch.object(ocr_processor, "ocr_frame", side_effect=[quick, (["full"], [.99])]) as scan:
+                list(ocr_processor._ordered_ocr_frames([(0,"ocr",crop)], engine, 1, {}, 736, "zh",
+                                                       quality="standard", smart=True))
+                self.assertEqual([c.kwargs["detector_size"] for c in scan.call_args_list], sizes)
+
+    @patch.dict(os.environ, {"STUDIO_PERFORMANCE_MODE": "3", "OCR_FORCE_CUDA_REC": "0"})
+    @patch("ocr_processor.subprocess.run")
+    def test_mixed_v4_only_on_measured_maxq(self, run):
+        run.return_value.stdout = "NVIDIA GeForce GTX 1650 with Max-Q Design, 4096\n"
+        self.assertTrue(ocr_processor._use_cpu_recognition("PP-OCRv4"))
+        self.assertFalse(ocr_processor._use_cpu_recognition("PP-OCRv6"))
+        with patch.dict(os.environ, {"OCR_FORCE_CUDA_REC": "1"}):
+            engine = MagicMock()
+            engine.text_rec.session.session.get_providers.return_value = ["CUDAExecutionProvider"]
+            ocr_processor._configure_ocr_sessions(engine, "PP-OCRv4")
+            engine.text_rec.session.session.set_providers.assert_not_called()
+        with patch.dict(os.environ, {"STUDIO_PERFORMANCE_MODE": "0"}):
+            self.assertFalse(ocr_processor._use_cpu_recognition("PP-OCRv4"))
+        for report in ("RTX 3060, 6144", "RTX 4060, 8192", "RTX 4090, 24576", "GTX 1650 SUPER, 4096"):
+            run.return_value.stdout = report
+            self.assertFalse(ocr_processor._use_cpu_recognition("PP-OCRv4"))
+
+    def test_lazy_recognition_keeps_cuda_on_newer_cards(self):
+        for name, mb in (("RTX 3060", 6144), ("RTX 4060", 8192), ("RTX 4070", 12288),
+                         ("RTX 4080", 16384), ("RTX 4090", 24576), ("RTX 5090", 32768)):
+            with self.subTest(name=name), patch("ocr_processor.subprocess.run") as run:
+                run.return_value.stdout = f"NVIDIA GeForce {name}, {mb}\n"
+                engine = MagicMock()
+                engine.text_rec = None
+                rec = MagicMock()
+                for component in (engine.text_det, rec):
+                    component.session.session.get_providers.return_value = ["CUDAExecutionProvider"]
+                engine._load_rec_model.side_effect = lambda: setattr(engine, "text_rec", rec)
+                ocr_processor._configure_ocr_sessions(engine, "PP-OCRv6")
+                engine._load_rec_model.assert_called_once()
+                rec.session.session.set_providers.assert_not_called()
+                engine.text_det.session.session.set_providers.assert_not_called()
+
     def test_adaptive_scan_retries_and_tracks_only_verified_lines(self):
         from types import SimpleNamespace
         from ocr_quality import ocr_quality
@@ -183,6 +230,7 @@ class TestOcrEnhancements(unittest.TestCase):
         self.assertIsNone(preprocess(image))
 
     @patch("ocr_processor.subprocess.run")
+    @patch.dict(os.environ, {"STUDIO_PERFORMANCE_MODE": "0"})
     def test_hybrid_ocr_only_changes_recognition_on_measured_gpu(self, run):
         engine = MagicMock()
         det = engine.text_det.session.session

@@ -68,9 +68,21 @@ def plan(options, available, gpu):
     threads = int(options.get("threads", 4)) if custom else (cores if fast else max(1, cores // 2))
     threads = max(1, min(cores, threads, 2 if low else 32))
     batch = 1 if low else 8 if fast else 4
+    gpu_batch = min(batch, 4 if vram is None else 1 if vram < 3072 else 4 if vram < 5500 else 8)
+    # SenseVoice streams short audio slices. Its CPU budget need not be
+    # tied to the batch size of a resident Whisper model.
+    if mode == 3 and 1536 <= ram < 4096:
+        threads = min(cores, 4)
+        batch = 2
+    hybrid_cuda = mode == 3 and 2048 <= ram < 4096 and vram is not None and vram >= 3072
+    # Keep CPU work serial on low-RAM laptops. A pair of Whisper chunks
+    # can still fit in dedicated memory when GPU batching is enabled.
+    if mode == 0 and 1536 <= ram < 4096 and vram is not None and vram >= 3072:
+        gpu_batch = 2
     return dict(mode=mode, threads=threads, batch=batch,
+                hybrid_cuda=hybrid_cuda,
                 parallel=not low and (fast or ram >= 6144),
-                gpu_batch=min(batch, 4 if vram is None else 1 if vram < 3072 else 4 if vram < 5500 else 8),
+                gpu_batch=gpu_batch,
                 buffer=32 if low else 256 if fast else 128)
 
 
@@ -93,7 +105,8 @@ class Monitor:
         available = psutil.virtual_memory().available // MB if psutil else 3072
         self.policy = plan(self.options, available, self.gpu)
         p = self.policy
-        os.environ.update(STUDIO_THREADS=str(p["threads"]), STUDIO_BATCH=str(p["batch"]),
+        os.environ.update(STUDIO_PERFORMANCE_MODE=str(p["mode"]),
+                          STUDIO_THREADS=str(p["threads"]), STUDIO_BATCH=str(p["batch"]),
                           STUDIO_BUFFER_MB=str(p["buffer"]), OMP_NUM_THREADS=str(p["threads"]),
                           OPENBLAS_NUM_THREADS=str(p["threads"]), MKL_NUM_THREADS=str(p["threads"]))
         if p["mode"] == 4 or p["gpu_batch"] < 4 or self.gpu:

@@ -66,6 +66,7 @@ KNOWN_FASTER_WHISPER_MODELS = {
     "large-v1",
     "large-v2",
     "large-v3",
+    "large-v3-turbo",
     "distil-large-v2",
     "distil-large-v3",
     "turbo",
@@ -336,11 +337,16 @@ def _load_whisper_model(model_name):
                 except Exception as e:
                     load_error[0] = e
 
-            load_thread = threading.Thread(target=_do_load, daemon=True)
-            load_thread.start()
-            load_thread.join(timeout=120)
-            if load_thread.is_alive():
-                raise TimeoutError(f"WhisperModel load timed out after 120s ({model_name} on {runtime['label']})")
+            # On Windows keep CUDA initialization on the inference thread.
+            # A short-lived loader thread can abort the worker during CUDA teardown.
+            if os.name == "nt" and runtime["device"] == "cuda":
+                _do_load()
+            else:
+                load_thread = threading.Thread(target=_do_load, daemon=True)
+                load_thread.start()
+                load_thread.join(timeout=120)
+                if load_thread.is_alive():
+                    raise TimeoutError(f"WhisperModel load timed out after 120s ({model_name} on {runtime['label']})")
             if load_error[0]:
                 raise load_error[0]
             model = load_result[0]
@@ -348,6 +354,10 @@ def _load_whisper_model(model_name):
             # the resolved runtime with the cached instance so batched GPU
             # inference cannot accidentally run after a CPU fallback.
             setattr(model, "_capcap_runtime_device", runtime["device"])
+            model._capcap_turbo = any(
+                part.lower() in {"turbo", "large-v3-turbo"} or part.lower().endswith("--faster-whisper-large-v3-turbo")
+                for part in Path(model_name).parts
+            )
             _WHISPER_MODEL_CACHE[cache_key] = model
             return model
         except Exception as exc:
@@ -415,6 +425,13 @@ def _gpu_memory_mb() -> int:
         return 0
 
 
+def _turbo_beam_size(model) -> int:
+    """Limit decoder work on small CUDA cards without disabling word alignment or VAD."""
+    if getattr(model, "_capcap_runtime_device", "") != "cuda" or not getattr(model, "_capcap_turbo", False):
+        return 5
+    return 2 if 0 < _gpu_memory_mb() <= 4096 else 5
+
+
 def _whisper_gpu_batch_size() -> int:
     """Return the configured GPU batch size, or a VRAM-safe auto value."""
     if str(os.getenv("CAPCAP_WHISPER_GPU_BATCHED", "1") or "1").strip().lower() in {"0", "false", "no", "off"}:
@@ -439,8 +456,19 @@ def _is_cuda_memory_error(exc: Exception) -> bool:
 
 
 def _transcribe_with_vad_fallback(transcribe_fn, audio_path: str, kwargs: dict):
+    # Studio already exports mono 16 kHz WAV. Read directly into float32 to
+    # avoid PyAV's extra conversion and its version-dependent metadata_errors API.
+    audio = audio_path
+    if Path(audio_path).suffix.lower() == ".wav":
+        try:
+            import soundfile as sf
+            with sf.SoundFile(audio_path) as source:
+                if source.channels == 1 and source.samplerate == 16000:
+                    audio = source.read(dtype="float32")
+        except (ImportError, OSError, RuntimeError):
+            pass  # Let faster-whisper handle other formats and report invalid inputs.
     try:
-        return transcribe_fn(audio_path, **kwargs)
+        return transcribe_fn(audio, **kwargs)
     except Exception as exc:
         error_text = "".join(traceback.format_exception_only(type(exc), exc)).strip()
         if "onnxruntime" not in error_text.lower() and "onnxruntimeerror" not in error_text.lower():
@@ -448,7 +476,7 @@ def _transcribe_with_vad_fallback(transcribe_fn, audio_path: str, kwargs: dict):
         print(f"[Whisper] VAD failed with ONNX Runtime, retrying without VAD: {error_text}")
         fallback_kwargs = dict(kwargs)
         fallback_kwargs["vad_filter"] = False
-        return transcribe_fn(audio_path, **fallback_kwargs)
+        return transcribe_fn(audio, **fallback_kwargs)
 
 
 def _get_batched_whisper_pipeline(model):
@@ -530,7 +558,7 @@ def transcribe_audio_with_model(
         # Lower VAD threshold (default=0.5) to catch quiet/whispered dialogue.
         # Must NOT disable vad_filter entirely — that breaks sentence segmentation.
         "vad_parameters": {"threshold": 0.3, "min_speech_duration_ms": 100},
-        "beam_size": 5,
+        "beam_size": _turbo_beam_size(model) if task == "transcribe" else 5,
         "word_timestamps": True,
     }
     if options["hallucination_filter_enabled"]:

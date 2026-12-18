@@ -605,8 +605,9 @@ def _read_ocr(job, speech_job=None):
         os.environ["OCR_SUBTITLE_RECT"] = ",".join(map(str, rect))
     stat = Path(video).stat()
     smart = quality in ("standard","balanced") and opts.get("smartOCR", True)
-    key = [3, smart, str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
+    key = [3, smart, os.getenv("STUDIO_PERFORMANCE_MODE"), str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
            opts["source"], opts["region"], quality, module_file("ocr_processor").stat().st_mtime_ns,
+           module_file("ocr_batch").stat().st_mtime_ns,
            sorted((k,v) for k,v in os.environ.items() if k.startswith("OCR_"))]
     cache = ROOT/"temp"/"studio_ocr"/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
     if not opts.get("rescan"):
@@ -1179,6 +1180,8 @@ def transcribe_cached(wav, opts):
             pass
     started = time.perf_counter()
     progress("STT · Bắt đầu nhận dạng", model, "·", language)
+    if model == "sensevoice":
+        progress("Silero VAD và SenseVoice chạy trên CPU · Đang tìm đoạn có lời thoại")
     try:
         cues = transcribe_audio(wav,argument,language=language,on_progress=progress)
     finally:
@@ -1422,12 +1425,14 @@ def run_task(job, work):
         from services.hybrid_transcript import compare_ocr_and_stt,merge_hybrid_clusters
         screen = []
         # Keep the OCR engine on this thread. Only merge once both inputs are complete.
-        if not job.get("parallel", True) or (device == "cuda" and opts.get("asr","sensevoice") != "sensevoice"):
+        sensevoice_cuda = device == "cuda" and opts.get("asr","sensevoice") == "sensevoice"
+        parallel = job.get("parallel", True) or (sensevoice_cuda and job.get("_hybrid_cuda", False))
+        if not parallel or (device == "cuda" and not sensevoice_cuda):
             progress("Dùng lần lượt STT và OCR để giới hạn bộ nhớ")
             stt = recognize_speech(job, work)
             raw, frames = read_ocr(job)
         else:
-            progress("Chạy song song OCR và STT")
+            progress("Chạy song song OCR và STT", "· SenseVoice CPU · Ưu tiên CUDA cho OCR" if sensevoice_cuda else "")
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="StudioSTT") as pool:
                 pending = pool.submit(recognize_speech,job,work)
                 raw, frames = read_ocr(job,pending)
@@ -1565,8 +1570,9 @@ def main():
             monitor = Monitor(ROOT, request.get("performance", {}))
             policy = monitor.start()
             request["parallel"] = policy["parallel"]
+            request["_hybrid_cuda"] = policy.get("hybrid_cuda", False)
             request["_monitor"] = monitor
-            progress(MODES[policy["mode"]], "· Tối đa", policy["threads"], "luồng AI · Lô STT", policy["batch"])
+            progress(MODES[policy["mode"]], "· Tối đa", policy["threads"], "luồng CPU · Lô STT", policy["batch"])
         try:
             result = run(request,target.parent)
         finally:

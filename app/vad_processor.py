@@ -16,7 +16,8 @@ def _ensure_vad():
     try:
         import sherpa_onnx
 
-        model = os.path.join(bin_path(), "silero_vad.onnx")
+        # The source tree can have a bin directory without the installed model.
+        model = bin_path("silero_vad.onnx")
         print(f"[VAD] model: {model}, exists={os.path.exists(model)}")
 
         if not os.path.exists(model):
@@ -31,7 +32,8 @@ def _ensure_vad():
         config.silero_vad.min_silence_duration = 0.28
         config.silero_vad.min_speech_duration = 0.08
         config.sample_rate = 16000
-        config.num_threads = min(int(os.getenv("STUDIO_THREADS", "4")), 4, max(1, (os.cpu_count() or 2) // 2))
+        # Each Silero call handles only a 32 ms window. Leave cores for OCR.
+        config.num_threads = 1
 
         _WINDOW_SIZE = config.silero_vad.window_size
 
@@ -44,7 +46,7 @@ def _ensure_vad():
         _VAD = False
 
 
-def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
+def get_speech_segments(audio: np.ndarray, sr: int = 16000, *, on_scan=None) -> list[dict]:
     _ensure_vad()
 
     if _VAD is False:
@@ -71,6 +73,7 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
         segments = []
         buffer = np.array([], dtype=np.float32)
         offset = 0
+        last_percent = 0
 
         while offset < len(audio):
             remaining = min(sr * 5, len(audio) - offset)
@@ -81,6 +84,11 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
             while len(buffer) >= _WINDOW_SIZE:
                 detector.accept_waveform(buffer[:_WINDOW_SIZE])
                 buffer = buffer[_WINDOW_SIZE:]
+
+            percent = offset * 100 // len(audio)
+            if on_scan and (percent >= last_percent + 5 or offset == len(audio)):
+                last_percent = percent
+                on_scan(percent, offset / sr)
 
             while not detector.empty():
                 seg = detector.front

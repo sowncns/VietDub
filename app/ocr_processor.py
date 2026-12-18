@@ -422,8 +422,9 @@ class WindowsMediaOcrEngine:
 
 
 def _use_cpu_recognition(variant):
-    """Limit the measured PP-OCRv6 workaround to single RTX 2060 6 GB systems."""
-    if variant != "PP-OCRv6":
+    """Use mixed execution only on measured single-GPU configurations."""
+    fast_v4 = variant == "PP-OCRv4" and os.getenv("STUDIO_PERFORMANCE_MODE") == "3"
+    if not fast_v4 and variant != "PP-OCRv6":
         return False
     try:
         result = subprocess.run(
@@ -434,19 +435,39 @@ def _use_cpu_recognition(variant):
         if len(rows) != 1:
             return False
         name, memory = rows[0].rsplit(",", 1)
+        if fast_v4:
+            return bool(re.search(r"\bGTX 1650 with Max-Q Design$", name.strip(), re.I)) and 3900 <= int(memory) <= 4096
         return bool(re.search(r"\bRTX 2060$", name.strip(), re.I)) and 5900 <= int(memory) <= 6144
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
 def _configure_ocr_sessions(engine, variant):
+    # RapidOCR lazily creates recognition only after a text box is found.
+    # An empty warm-up frame initializes detection alone.
+    if getattr(engine, "text_rec", None) is None:
+        load_rec = getattr(engine, "_load_rec_model", None)
+        if callable(load_rec):
+            load_rec()
+        else:
+            engine(np.zeros((32, 128, 3), dtype=np.uint8), use_det=False, use_cls=False, use_rec=True)
     # Only recognition exhibited multi-second stalls. Keep text detection on
     # CUDA and switch the recognition session once before publishing the engine.
     detector = engine.text_det.session.session
     recognizer = engine.text_rec.session.session
-    if ("CUDAExecutionProvider" in recognizer.get_providers()
-            and _use_cpu_recognition(variant)):
-        recognizer.set_providers(["CPUExecutionProvider"])
+    mixed_card = _use_cpu_recognition(variant)
+    engine._studio_fast_strip = mixed_card and variant == "PP-OCRv4"
+    # High performance prioritizes CUDA on both stages. The measured mixed
+    # mode remains available with OCR_FORCE_CUDA_REC=0.
+    force_cuda = os.getenv("OCR_FORCE_CUDA_REC", "1" if engine._studio_fast_strip else "0") == "1"
+    if ("CUDAExecutionProvider" in recognizer.get_providers() and mixed_card and not force_cuda):
+        try:
+            recognizer.set_providers(["CPUExecutionProvider"])
+        except Exception:
+            # Never discard a working CUDA detector because of an optional tuning step.
+            if not recognizer.get_providers():
+                raise
+    engine._studio_cuda_detector = detector.get_providers()[0] == "CUDAExecutionProvider"
     print(f"[OCR] RapidOCR engine loaded ({variant} ONNX, "
           f"detection={detector.get_providers()[0]}, recognition={recognizer.get_providers()[0]})")
 
@@ -535,7 +556,8 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
                 "Rec.rec_keys_path": os.path.join(models_dir, "ppocr_keys_v1.txt"),
                 "Cls.model_path": os.path.join(models_dir, "ch_ppocr_mobile_v2.0_cls_mobile.onnx"),
             })
-        cuda_ready, cuda_reason = _onnx_cuda_provider_ready()
+        cuda_ready, cuda_reason = ((False, "CPU mode") if os.getenv("CAPCAP_DEVICE", "").lower() == "cpu"
+                                   else _onnx_cuda_provider_ready())
         if cuda_ready:
             try:
                 engine = RapidOCR(params={
@@ -950,9 +972,7 @@ def _filter_ocr_result_texts(
     return (kept_texts, kept_scores) if return_scores else kept_texts
 
 
-def ocr_frame(engine, image, profiling=None, *, detector_size=None, language="auto", return_scores=False, capture=None):
-    """OCR one frame and optionally accumulate lightweight aggregate timings."""
-    preprocess_started = time.perf_counter()
+def _prepare_crop(image):
     h, w = image.shape[:2]
     if w > MAX_CROP_WIDTH:
         scale = MAX_CROP_WIDTH / w
@@ -961,6 +981,13 @@ def ocr_frame(engine, image, profiling=None, *, detector_size=None, language="au
         image = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
     if os.getenv("OCR_DIM_BACKGROUND", "0").strip().lower() in ("1", "true", "yes", "on"):
         image = _dim_background_for_ocr(image)
+    return image
+
+
+def ocr_frame(engine, image, profiling=None, *, detector_size=None, language="auto", return_scores=False, capture=None):
+    """OCR one frame and optionally accumulate lightweight aggregate timings."""
+    preprocess_started = time.perf_counter()
+    image = _prepare_crop(image)
     if profiling is not None:
         profiling["crop_preprocess"] += time.perf_counter() - preprocess_started
 
@@ -1175,18 +1202,130 @@ def _stable_subtitle_boxes(previous, current, regions):
     return True
 
 
-def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None, smart=False):
+def _batch_ocr(engine, crops, size, language):
+    """One ONNX detector call, then RapidOCR's ordinary per-image box mapping and recognition."""
+    from rapidocr.main import TextDetOutput, TextClsOutput, TextRecOutput, apply_vertical_padding
+    with _get_lock():
+        detector = engine.text_det
+        engine.update_params(use_cls=False, text_score=float(os.getenv("OCR_TEXT_SCORE", "0.6")),
+                             box_thresh=float(os.getenv("OCR_BOX_THRESH", "0.5")))
+        previous = detector.limit_side_len
+        try:
+            detector.limit_side_len = size
+            transform = detector.get_preprocess()
+        finally:
+            detector.limit_side_len = previous
+        images = []
+        for index, crop in enumerate(crops):
+            original = engine.load_img(_prepare_crop(crop))
+            image, record = engine.preprocess_img(original)
+            if engine.cfg.Global.use_vertical_padding:
+                image, record = apply_vertical_padding(image, record, engine.width_height_ratio, engine.min_height)
+            else:
+                record["padding_1"] = {"top": 0, "left": 0}
+            row = transform(image)
+            if index == 0:
+                tensor = np.empty((len(crops), *row.shape[1:]), dtype=row.dtype)
+            if row.shape != (1, *tensor.shape[1:]):
+                raise ValueError("Incompatible OCR frame dimensions")
+            # The optimized preprocessor reuses its output array on every call.
+            tensor[index] = row[0]
+            images.append((original, image, record))
+        maps = detector.session(tensor)
+        if len(maps) != len(images):
+            raise ValueError("Detector returned an incomplete batch")
+        results = [([], []) for _ in images]
+        pending = []
+        all_regions = []
+        for i, (original, image, record) in enumerate(images):
+            boxes, scores = detector.postprocess_op(maps[i:i+1], image.shape[:2])
+            if not len(boxes):
+                continue
+            boxes = detector.sorted_boxes(boxes)
+            detected = TextDetOutput(image, boxes, scores, elapse=0.0)
+            regions = engine.crop_text_regions(image, boxes)
+            pending.append((i, detected, len(all_regions), len(regions)))
+            all_regions.extend(regions)
+        if not all_regions:
+            return results
+        # RapidOCR groups by aspect ratio internally and returns the original
+        # region order. Slice every field before build_final_output mutates it.
+        combined = engine.recognize_txt(all_regions)
+        if len(combined.txts) != len(all_regions):
+            raise ValueError("Incomplete recognition batch")
+        for i, detected, start, count in pending:
+            original, _, record = images[i]
+            part = slice(start, start + count)
+            recognized = TextRecOutput(combined.imgs[part], combined.txts[part], combined.scores[part],
+                                       combined.word_results[part], combined.elapse, viser=combined.viser)
+            result = engine.build_final_output(original, detected, TextClsOutput(), recognized, all_regions[part], record)
+            results[i] = _filter_ocr_result_texts(result, *original.shape[:2], language=language, return_scores=True)
+        return results
+
+
+def _fast_strip(engine, smart, size, crop):
+    return (smart and size == DETECTOR_SIZES["standard"]
+            and getattr(engine, "_studio_fast_strip", False) is True
+            and crop.shape[1] >= 4 * crop.shape[0])
+
+
+def _scan_inputs(samples, engine, stats, size, language, smart, progress):
+    from ocr_batch import calibrated_frames, capacity, prefetch
+    from itertools import chain
+    source = iter(samples)
+    for item in source:
+        if item[2] is not None:
+            break
+        yield (*item, None)
+    else:
+        return
+    side = DETECTOR_SIZES["fast"] if _fast_strip(engine, smart, size, item[2]) else size
+    def report(text):
+        if progress:
+            progress(0, text, "")
+        else:
+            print(f"[OCR] {text}")
+
+    def single(crop):
+        return ocr_frame(engine, crop, profiling=stats, detector_size=side, language=language, return_scores=True)
+
+    def batch(crops):
+        started = time.perf_counter()
+        values = _batch_ocr(engine, crops, side, language)
+        elapsed = time.perf_counter() - started
+        stats["ocr_inference"] += elapsed
+        stats["ocr_inference_samples"].extend([elapsed / len(crops)] * len(crops))
+        return values
+
+    limit = capacity(side)
+    depth = min(16, limit * 2)
+    report(f"OCR · Đọc trước {depth} khung · Thử tối đa {limit} ảnh/lô")
+    frames = prefetch(chain([item], source), depth)
+    try:
+        yield from calibrated_frames(frames, limit, single, batch, report, lambda: capacity(side))
+    finally:
+        frames.close()
+        if hasattr(source, "close"):
+            source.close()
+
+
+def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None, smart=False, progress=None):
     """Bound lookahead and deliver all frames, including skips, in source order."""
     if workers == 1:
         adaptive = (_AdaptiveOCR(engine, profiling, language)
                     if detector_size == DETECTOR_SIZES["adaptive"] and ocr_quality(quality) == "adaptive"
                     else None)
         anchor = None
-        for timestamp, kind, crop in samples:
+        tune = (not adaptive and detector_size and os.getenv("STUDIO_PERFORMANCE_MODE") == "3"
+                and os.getenv("OCR_AUTO_BATCH", "1") != "0"
+                and getattr(engine, "_studio_cuda_detector", False) is True)
+        frames = (_scan_inputs(samples, engine, profiling, detector_size, language, smart, progress)
+                  if tune else ((*sample, None) for sample in samples))
+        for timestamp, kind, crop, prepared in frames:
             result = None
             if kind in ("blank","empty_repeat"):
                 anchor = None
-            if crop is not None and anchor is not None:
+            if crop is not None and anchor is not None and prepared is None:
                 when, reference, lines = anchor
                 if 0 < timestamp-when < 2 and _stable_subtitle_boxes(
                         reference, cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), lines.regions):
@@ -1206,8 +1345,19 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
             if adaptive and crop is not None:
                 result = adaptive.read(crop, timestamp)
             elif crop is not None:
-                result = ocr_frame(engine, crop, profiling=profiling, detector_size=detector_size,
-                                   language=language, return_scores=True)
+                # Only accelerate wide subtitle strips in the measured high-performance
+                # profile. Empty, ambiguous and multi-line crops get the full scan.
+                if _fast_strip(engine, smart, detector_size, crop):
+                    lines, scores = prepared or ocr_frame(engine, crop, profiling=profiling,
+                        detector_size=DETECTOR_SIZES["fast"], language=language, return_scores=True)
+                    if (len(lines) == len(scores) == 1 and (scores[0] or 0) >= .96
+                            and len(getattr(lines, "regions", ())) == 1):
+                        result = lines, scores
+                elif prepared is not None:
+                    result = prepared
+                if result is None:
+                    result = ocr_frame(engine, crop, profiling=profiling, detector_size=detector_size,
+                                       language=language, return_scores=True)
                 if smart and detector_size in (DETECTOR_SIZES["standard"], DETECTOR_SIZES["balanced"]):
                     lines, scores = result
                     regions = getattr(lines,"regions",None)
@@ -1421,6 +1571,15 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
             backend = str(kwargs.get("ocr_backend") or kwargs.get("backend") or "").strip().lower()
             ocr_engine = _load_ocr_engine(backend=backend, lang=language)
             profiling["engine_init"] = time.perf_counter() - engine_started
+            if on_progress and backend == "rapidocr":
+                def provider(component):
+                    session = getattr(getattr(component, "session", None), "session", None)
+                    if not hasattr(session, "get_providers"):
+                        return "?"
+                    return session.get_providers()[0].removesuffix("ExecutionProvider")
+                det = provider(getattr(ocr_engine, "text_det", None))
+                rec = provider(getattr(ocr_engine, "text_rec", None))
+                on_progress(0, f"RapidOCR · Phát hiện chữ: {det} · Nhận dạng chữ: {rec}", "")
 
         detector_size = None
         quality = ocr_quality(kwargs.get("ocr_quality"))
@@ -1534,7 +1693,7 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
 
         for timestamp, kind, result in _ordered_ocr_frames(
             samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
-            smart=kwargs.get("smart_ocr",False)
+            smart=kwargs.get("smart_ocr",False), progress=on_progress
         ):
             if kwargs.get("is_canceled") and kwargs["is_canceled"]():
                 raise InterruptedError("canceled")

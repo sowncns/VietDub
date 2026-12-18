@@ -10,6 +10,23 @@ from services.studio_memory import cache_budget, plan
 
 
 def test_memory_modes():
+    for total in (6144, 8192, 12288, 16384, 24576, 32768):
+        high = plan({"mode": 3}, 16000, (10, 256, total))
+        assert high["parallel"] and high["gpu_batch"] == 8
+        busy = plan({"mode": 3}, 16000, (95, total - 512, total))
+        assert busy["gpu_batch"] == 1
+    fast = plan({"mode": 3}, 2300, (0, 200, 4096))
+    assert fast["hybrid_cuda"] and not fast["parallel"]
+    assert fast["threads"] == min(4, os.cpu_count() or 2) and fast["batch"] == 2
+    assert not plan({"mode": 3}, 1800, (0, 200, 4096))["hybrid_cuda"]
+    assert not plan({"mode": 3}, 2300, (0, 1200, 4096))["hybrid_cuda"]
+    assert not plan({"mode": 3}, 2300, None)["hybrid_cuda"]
+    assert plan({"mode": 3}, 1000, (0, 200, 4096))["batch"] == 1
+    laptop = plan({}, 1800, (0, 100, 4096))
+    assert laptop["gpu_batch"] == 2 and laptop["batch"] == 1 and not laptop["parallel"]
+    assert plan({}, 1200, (0, 100, 4096))["gpu_batch"] == 1
+    assert plan({}, 1800, (0, 1400, 4096))["gpu_batch"] == 1
+    assert plan({"mode": 1}, 1800, (0, 100, 4096))["gpu_batch"] == 1
     assert not plan({}, 2000, None)["parallel"]
     assert not plan({"mode": 1}, 20000, None)["parallel"]
     assert plan({"mode": 2}, 8000, None)["parallel"]

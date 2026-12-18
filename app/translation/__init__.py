@@ -1,5 +1,4 @@
 from .context_analyzer import clean_dialogue_context
-from .orchestrator import TranslationOrchestrator
 from .models import TranslationResult
 from .prompt_loader import (
     extract_preset_rules,
@@ -9,6 +8,14 @@ from .prompt_loader import (
     render_preset_prompt,
     render_prompt,
 )
+
+def __getattr__(name):
+    # OCR and STT export SRT without installing translation-only providers.
+    if name == "TranslationOrchestrator":
+        from .orchestrator import TranslationOrchestrator
+        return TranslationOrchestrator
+    raise AttributeError(name)
+
 
 __all__ = [
     "TranslationOrchestrator",

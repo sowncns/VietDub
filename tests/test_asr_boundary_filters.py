@@ -243,6 +243,31 @@ class _FakeModel:
 
 
 class TestWhisperHallucinationFilter(unittest.TestCase):
+    def test_studio_wav_is_read_directly_only_for_mono_16k(self):
+        import wave
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "speech.wav")
+            for rate, channels in [(16000, 1), (44100, 1), (16000, 2)]:
+                with wave.open(path, "wb") as wav:
+                    wav.setparams((channels, 2, rate, 0, "NONE", ""))
+                    wav.writeframes(b"\x00\x40" * channels * 4)
+                result = whisper_processor._transcribe_with_vad_fallback(lambda audio: audio, path, {})
+                if rate == 16000 and channels == 1:
+                    self.assertEqual(str(result.dtype), "float32")
+                    self.assertEqual(result.tolist(), [0.5] * 4)
+                else:
+                    self.assertEqual(result, path)
+
+    def test_turbo_beam_only_for_small_cuda_devices(self):
+        model = SimpleNamespace(_capcap_runtime_device="cuda", _capcap_turbo=True)
+        for memory, expected in [(0, 5), (4096, 2), (8192, 5)]:
+            with patch.object(whisper_processor, "_gpu_memory_mb", return_value=memory):
+                self.assertEqual(whisper_processor._turbo_beam_size(model), expected)
+        with patch.object(whisper_processor, "_gpu_memory_mb", return_value=4096):
+            model._capcap_runtime_device = "cpu"
+            self.assertEqual(whisper_processor._turbo_beam_size(model), 5)
+            self.assertEqual(whisper_processor._turbo_beam_size(_FakeModel("cuda")), 5)
+
     def test_enabled_filter_passes_threshold_and_uses_standard_gpu(self):
         with tempfile.NamedTemporaryFile(suffix=".wav") as audio:
             model = _FakeModel("cuda")
