@@ -25,7 +25,11 @@ for file in "$@"; do
   echo "==> $base: $platform $version"
   echo "    sha256 $sha"
   tmp="/tmp/vietdub-upload-$sha.$ext"
-  rsync -h --progress --partial "$file" "$host:$tmp"
+  if command -v rsync >/dev/null; then
+    rsync -h --progress --partial "$file" "$host:$tmp"
+  else
+    scp "$file" "$host:$tmp"
+  fi
   ssh "$host" bash -s -- "$tmp" "$name" "$platform" "$version" "$url" "$sha" <<'REMOTE'
 set -euo pipefail
 tmp=$1 name=$2 platform=$3 version=$4 url=$5 sha=$6

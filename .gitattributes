@@ -1,3 +1,4 @@
 bin/mpv/libmpv-2.dll filter=lfs diff=lfs merge=lfs -text
 installer/vc_redist.x64.exe filter=lfs diff=lfs merge=lfs -text
 scripts/setup_ocr_linux.sh text eol=lf
+*.sh text eol=lf

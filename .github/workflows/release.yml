@@ -1,11 +1,8 @@
 name: Build and release
 
-# Push a commit to main whose message is only a version, for example "1.0.3".
-# The workflow checks internal update ZIPs and attaches installers to a
-# GitHub Release whose tag is that version. Any other commit is ignored.
+# Releases are built on the developer's machines with scripts/vietdub_build.sh.
+# This workflow only runs when started by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       version:
