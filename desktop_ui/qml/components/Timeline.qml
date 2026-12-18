@@ -15,9 +15,73 @@ Rectangle {
         return selectedTrack === app.trackOf(row)
     }
     readonly property var trackLayers: layerTrack ? app.savedLayers.filter(row => inTrack(row)) : []
-    readonly property int selectionCount: selectedTrack < 0 ? 0 : layerTrack ? trackLayers.length : rows.length
+    // Media is a continuous sequence. Timed layers have independent positions.
+    property var picks: []
+    property int anchorIndex: -1
+    readonly property bool multiple: picks.length > 1
+    readonly property int selectionCount: multiple ? picks.length : selectedTrack < 0 ? 0 : layerTrack ? trackLayers.length : rows.length
     property int trackDelta: 0
-    readonly property var timedLayers: trackLayers.filter(row => !row.locked && !row.coverSubtitles)
+    readonly property var timedLayers: (multiple && layerFocus ? picks.map(i => app.savedLayers[i]) : trackLayers)
+        .filter(row => row && !row.locked && !row.coverSubtitles && !app.lockedTrack(app.trackOf(row)))
+    function pick(i, layer, modifiers) {
+        const extend = modifiers & (Qt.ControlModifier | Qt.ShiftModifier)
+        if (selectedTrack >= 0 || layerFocus !== layer) clearTrack()
+        layerFocus = layer
+        const prior = layer ? app.chosen : selected
+        const anchor = anchorIndex >= 0 ? anchorIndex : prior
+        function eligible(n) {
+            if (!layer) return n >= 0 && n < rows.length
+            const r = app.savedLayers[n]
+            return r && !r.locked && !r.coverSubtitles && !app.lockedTrack(app.trackOf(r))
+        }
+        if (!extend) {
+            if (!picks.includes(i)) picks = []
+            anchorIndex = i
+            if (!layer) selected = i
+            return false
+        }
+        if (!eligible(i)) return true
+        const base = eligible(anchor) ? anchor : i
+        if (modifiers & Qt.ShiftModifier) {
+            const range = []
+            const source = layer ? app.savedLayers : rows
+            const time = n => layer ? source[n].begin : n
+            const lo = Math.min(time(base),time(i)), hi = Math.max(time(base),time(i))
+            for (let n=0; n<source.length; n++)
+                if (eligible(n) && time(n)>=lo && time(n)<=hi &&
+                    (!layer || app.trackOf(source[n]) === app.trackOf(source[i]))) range.push(n)
+            picks = range
+        } else {
+            const current = picks.length ? picks : [base]
+            if (!current.includes(i)) picks = current.concat([i])
+            else picks = current.length > 1 ? current.filter(n => n !== i) : current
+        }
+        anchorIndex = base
+        if (layer) app.chosen = -1
+        else selected = picks[0]
+        if (picks.length === 1) {
+            const only = picks[0]
+            picks = []
+            anchorIndex = only
+            if (layer) app.chosen = only
+        }
+        return true
+    }
+    function moveClips(from, dest) {
+        if (!multiple) { commit(3,from,dest,dest); return }
+        if (picks.includes(dest)) return
+        const group = rows.filter((r,i) => picks.includes(i))
+        const rest = rows.filter((r,i) => !picks.includes(i))
+        const insert = dest - picks.filter(i => i < dest).length + (dest > from ? 1 : 0)
+        rest.splice(insert,0,...group)
+        commit(0,0,0,insert,rest)
+    }
+    function movePicked(ms) {
+        if (!ms || !multiple || !layerFocus || timedLayers.length !== picks.length) return
+        const next = app.savedLayers.map((r,i) => picks.includes(i)
+            ? Object.assign({},r,{begin:r.begin+ms,finish:r.finish+ms}) : r)
+        app.commitLayers(next)
+    }
     readonly property int minShift: timedLayers.reduce((limit,r) => Math.max(limit,-r.begin), -viewer.duration)
     readonly property int maxShift: timedLayers.reduce((limit,r) => Math.min(limit,viewer.duration-r.finish), viewer.duration)
     function moveTrack(dx, dy, ms) {
@@ -32,6 +96,7 @@ Rectangle {
         app.commitLayers(updated)
     }
     function selectTrack(track) {
+        clearTrack()
         forceActiveFocus()
         viewer.pause()
         if (track !== 0 && track !== 3) {
@@ -60,8 +125,10 @@ Rectangle {
         }
     }
     function clearTrack() {
-        if (selectedTrack < 0) return
+        picks = []
+        anchorIndex = -1
         trackDelta = 0
+        if (selectedTrack < 0) return
         selectedTrack = -1
         layerFocus = false
     }
@@ -199,6 +266,11 @@ Rectangle {
     }
     function removeSelected() {
         if (!canDelete) return
+        if (multiple) {
+            if (layerFocus) app.commitLayers(app.savedLayers.filter((r,i) => !picks.includes(i)))
+            else commit(0,0,0,Math.min(...picks),rows.filter((r,i) => !picks.includes(i)))
+            return
+        }
         if (layerTrack) {
             const kept = app.savedLayers.filter(row => !inTrack(row) || row.locked)
             if (app.commitLayers(kept)) selectedTrack = -1
@@ -206,15 +278,16 @@ Rectangle {
         }
         if (!layerFocus) { commit(2,selected,0,selected); return }
         const i = app.chosen
-        if (!subtitleSelected || app.currentLayer.locked) return
+        if (!app.currentLayer || app.currentLayer.locked) return
         app.chosen = -1
         app.layers.remove(i)
         app.persist()
     }
     readonly property bool mediaLocked: app.lockedTrack(0) || app.lockedTrack(3)
-    readonly property bool canDelete: editable && (selectedTrack >= 0
+    readonly property bool canDelete: editable && (multiple ? (layerFocus ? timedLayers.length === picks.length : !mediaLocked && rows.length > picks.length)
+        : selectedTrack >= 0
         ? layerTrack && !app.lockedTrack(selectedTrack) && trackLayers.some(row => !row.locked)
-        : layerFocus ? subtitleSelected && !app.currentLayer.locked && !app.lockedTrack(app.trackOf(app.currentLayer)) : !mediaLocked && rows.length>1)
+        : layerFocus ? !!app.currentLayer && !app.currentLayer.locked && !app.lockedTrack(app.trackOf(app.currentLayer)) : !mediaLocked && rows.length>1)
     readonly property bool canUndo: editable && (layerFocus || !mediaLocked) && (layerFocus ? app.undoLayers.length : past.length) > 0
     readonly property bool canRedo: editable && (layerFocus || !mediaLocked) && (layerFocus ? app.redoLayers.length : future.length) > 0
     property int selected: 0
@@ -222,25 +295,32 @@ Rectangle {
     property var past: []
     property var future: []
     readonly property var rows: viewer.clips
-    readonly property bool editable: visible && !editor.visible && !viewer.controls.typing && viewer.seekable && !!viewer.controls.store
+    // Clips stay clickable while a text field has focus; pressing one moves focus
+    // to the timeline so editing and shortcuts become available again.
+    readonly property bool ready: visible && !editor.visible && viewer.seekable && !!viewer.controls.store
         && !viewer.controls.store.busy && !viewer.controls.home
+    readonly property bool editable: ready && !viewer.controls.typing
     readonly property real scaleMs: lane.contentWidth / Math.max(1,viewer.duration)
     readonly property int cursorIndex: viewer.locate(viewer.position)
     readonly property var cursorClip: rows[cursorIndex]
-    readonly property bool canSplit: editable && !mediaLocked && selectedTrack < 0 && rows.length < 4096 && !!cursorClip
+    readonly property bool canSplit: editable && !multiple && !mediaLocked && selectedTrack < 0 && rows.length < 4096 && !!cursorClip
         && viewer.position > cursorClip.offset && viewer.position < cursorClip.offset + cursorClip.end - cursorClip.start
-    readonly property bool canJoin: editable && !mediaLocked && selectedTrack < 0 && selected+1 < rows.length && rows[selected].end === rows[selected+1].start
+    readonly property bool canJoin: editable && !multiple && !mediaLocked && selectedTrack < 0 && selected+1 < rows.length && rows[selected].end === rows[selected+1].start
     Connections {
         target: timeline.viewer.controls
+        function onSavedLayersChanged() {
+            if (timeline.layerFocus && timeline.multiple) timeline.clearTrack()
+        }
         function onChosenChanged() {
             if (timeline.app.chosen >= 0) timeline.clearTrack()
         }
         function onToolChanged() {
             timeline.clearTrack()
-            if (timeline.app.tool !== 4) timeline.layerFocus = false
+            if (timeline.app.tool !== 4 && timeline.app.tool !== 5) timeline.layerFocus = false
         }
         function onProjectChanged() {
             editor.close()
+            lane.stopDrag()
             timeline.clearTrack()
             timeline.layerFocus = false
             timeline.past = []
@@ -250,7 +330,7 @@ Rectangle {
             lane.contentX = 0
         }
     }
-    function commit(op, index, value, dest) {
+    function commit(op, index, value, dest, replacement = null) {
         if (!editable || mediaLocked) return
         clearTrack()
         layerFocus = false
@@ -258,7 +338,7 @@ Rectangle {
         const old = {rows:rows, selected:selected, time:viewer.position}
         const history = op === -1 ? past : future
         const state = op < 0 ? history[history.length-1] : null
-        const result = viewer.controls.store.edit(state ? state.rows : rows, viewer.sourceLength,
+        const result = viewer.controls.store.edit(state ? state.rows : (replacement || rows), viewer.sourceLength,
             Math.max(0,op), state ? 0 : index, Math.round(value))
         if (!result.length) return
         past = op === -1 ? past.slice(0,-1) : past.slice(-49).concat([old])
@@ -286,19 +366,37 @@ Rectangle {
         implicitWidth: Math.max(30, contentItem.implicitWidth + 22)
         background: Rectangle {
             radius: 6
-            color: parent.down ? Theme.accentSoft : parent.hovered ? Theme.border : Theme.panelRaised
+            color: parent.down || parent.checked ? Theme.accentSoft : parent.hovered ? Theme.border : Theme.panelRaised
             opacity: parent.enabled ? 1 : 0.45
         }
     }
     RowLayout {
         width: parent.width; height: 36; spacing: 5
-        Label { Layout.leftMargin: 12; text: timeline.selectedTrack >= 0 ? "Đã chọn " + timeline.selectionCount + " mục" : "Dòng thời gian"; font.bold: true; color: Theme.text; Layout.preferredWidth: 138 }
+        Label {
+            Layout.leftMargin: 12
+            Layout.preferredWidth: 138
+            text: timeline.multiple || timeline.selectedTrack >= 0 ? "Đã chọn " + timeline.selectionCount + " mục" : "Dòng thời gian"
+            font.bold: true
+            color: Theme.text
+            HoverHandler { id: helpHover }
+            ToolTip.visible: helpHover.hovered
+            ToolTip.text: "Ctrl + nhấp để chọn nhiều khối · Shift + nhấp để chọn một dải · Esc để bỏ chọn nhóm"
+        }
         Tool { text: "Hoàn tác"; enabled: timeline.canUndo; onClicked: timeline.undo(true) }
         Tool { text: "Làm lại"; enabled: timeline.canRedo; onClicked: timeline.undo(false) }
         Tool { visible: timeline.subtitleSelected; text: "Sửa câu"; enabled: !timeline.app.currentLayer?.locked; onClicked: timeline.editCaption(timeline.app.chosen) }
         Tool { visible: !timeline.subtitleSelected; text: "Cắt"; enabled: timeline.canSplit; onClicked: timeline.split() }
         Tool { visible: !timeline.subtitleSelected; text: "Nối"; enabled: timeline.canJoin; onClicked: timeline.commit(6,timeline.selected,0,timeline.selected) }
         Tool { text: timeline.layerTrack ? "Xóa mục mở khóa" : "Xóa"; enabled: timeline.canDelete; onClicked: timeline.removeSelected() }
+        Tool {
+            id: magnet
+            text: "Hút mép"
+            checkable: true
+            checked: true
+            palette.buttonText: checked ? "#83dfff" : Theme.muted
+            ToolTip.visible: hovered
+            ToolTip.text: "Căn vào đầu phát và mép khối · Giữ Alt để tạm tắt"
+        }
         Item { Layout.fillWidth: true }
         Label { visible: timeline.width >= 1220; text: timeline.rows.length + " đoạn   ·   " + timeline.viewer.clock(timeline.viewer.duration); color: Theme.muted }
         Tool { text: "−"; enabled: timeline.zoom>1; onClicked: timeline.changeZoom(0.5) }
@@ -410,6 +508,72 @@ Rectangle {
     Flickable {
         id: lane
         objectName: "timelineLane"
+        property int moving: -1
+        property int destination: -1
+        property real displacement: 0
+        property var dragOwner: null
+        property real pointerX: 0
+        property int guide: -1
+        property var edges: []
+        function prepareEdges(index) {
+            const points = [0,timeline.viewer.position,timeline.viewer.duration]
+            for (const clip of timeline.rows) points.push(clip.offset)
+            timeline.app.savedLayers.forEach((r,i) => {
+                if (i !== index && !timeline.picks.includes(i) && !timeline.inTrack(r) && !r.coverSubtitles)
+                    points.push(r.begin,r.finish)
+            })
+            edges = points.sort((a,b) => a-b)
+        }
+        function snap(ms, starts, low, high, bypass) {
+            guide = -1
+            let best = 7/timeline.scaleMs, shift = ms
+            if (magnet.checked && ms && !bypass) for (const start of starts) {
+                const t = start + ms
+                let a = 0, b = edges.length
+                while (a < b) {
+                    const mid = (a+b) >> 1
+                    if (edges[mid] < t) a = mid+1
+                    else b = mid
+                }
+                for (let i=Math.max(0,a-1); i<=a && i<edges.length; i++) {
+                    const diff = Math.abs(edges[i]-t), candidate = edges[i]-start
+                    if (diff < best && candidate >= low && candidate <= high) {
+                        best = diff
+                        shift = candidate
+                        guide = edges[i]
+                    }
+                }
+            }
+            return Math.max(low,Math.min(high,shift))
+        }
+        Timer {
+            interval: 24
+            repeat: true
+            running: !!lane.dragOwner && timeline.zoom > 1 && (lane.pointerX < 28 || lane.pointerX > lane.width-28)
+            onTriggered: {
+                const x = lane.contentX
+                const step = lane.pointerX < 28 ? lane.pointerX-28 : lane.pointerX-lane.width+28
+                lane.contentX = Math.max(0,Math.min(lane.contentWidth-lane.width,x+Math.max(-20,Math.min(20,step))))
+                if (x !== lane.contentX && lane.dragOwner) lane.dragOwner.updateDrag(lane.pointerX+lane.contentX)
+            }
+        }
+        Rectangle {
+            visible: lane.guide >= 0
+            x: lane.guide*timeline.scaleMs
+            width: 2
+            y: 23
+            height: lane.height-23
+            color: "#70e4ce"
+            z: 6
+        }
+        function stopDrag() {
+            dragOwner = null
+            guide = -1
+            edges = []
+            moving = -1
+            destination = -1
+            displacement = 0
+        }
         x: 155; y: 36; width: parent.width-x; height: parent.height-y
         clip: true; contentWidth: width*timeline.zoom; contentHeight: height
         boundsBehavior: Flickable.StopAtBounds
@@ -454,6 +618,8 @@ Rectangle {
             model: timeline.rows
             delegate: Item {
                 id: pair
+                readonly property bool moving: lane.moving >= 0 && (lane.moving === number || timeline.picks.includes(number))
+                z: moving ? 2 : 0
                 x: modelData.offset*timeline.scaleMs
                 width: Math.max(1,(modelData.end-modelData.start)*timeline.scaleMs)
                 height: lane.height
@@ -462,8 +628,9 @@ Rectangle {
                 Repeater {
                     model: 2
                     delegate: Rectangle {
+                        x: pair.moving ? lane.displacement : 0
                         y: 25 + index*(timeline.trackOrder.length-1)*timeline.trackHeight
-                        opacity: timeline.app.hidden(index*3) ? 0.35 : 1
+                        opacity: timeline.app.hidden(index*3) ? 0.35 : pair.moving ? 0.8 : 1
                         height: timeline.trackHeight-2
                         width: Math.max(1,pair.width-1)
                         radius: 3
@@ -475,7 +642,7 @@ Rectangle {
                         }
                         readonly property bool picked: timeline.selectedTrack >= 0
                             ? timeline.selectedTrack === index * 3
-                            : !timeline.layerFocus && pair.number === timeline.selected
+                            : !timeline.layerFocus && (timeline.multiple ? timeline.picks.includes(pair.number) : pair.number === timeline.selected)
                         border.color: picked ? "#c4defe" : "transparent"
                         border.width: picked ? 2 : 0
                         Label {
@@ -486,7 +653,7 @@ Rectangle {
                         MouseArea {
                             id: drag
                             anchors.fill: parent
-                            enabled: timeline.editable && !timeline.mediaLocked
+                            enabled: timeline.ready && !timeline.mediaLocked
                             hoverEnabled: true
                             property real origin
                             property int action
@@ -494,42 +661,73 @@ Rectangle {
                                 const edge = Math.min(8,width/4)
                                 return px < edge ? 4 : px > width-edge ? 5 : 3
                             }
-                            cursorShape: mode(mouseX) === 3 ? Qt.OpenHandCursor : Qt.SizeHorCursor
+                            preventStealing: true
+                            cursorShape: (pressed ? action : mode(mouseX)) !== 3 ? Qt.SizeHorCursor
+                                : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                             onPressed: mouse => {
+                                timeline.forceActiveFocus()
                                 timeline.viewer.pause()
-                                timeline.layerFocus = false
-                                timeline.clearTrack()
-                                timeline.selected = pair.number
+                                if (timeline.pick(pair.number,false,mouse.modifiers)) { action = 0; return }
                                 origin = mouse.x
-                                action = mode(mouse.x)
+                                action = timeline.multiple ? 3 : mode(mouse.x)
                             }
+                            // pair stays fixed while its two linked blocks follow the pointer.
+                            onPositionChanged: mouse => {
+                                if (!pressed || action !== 3 || timeline.rows.length < 2) return
+                                lane.pointerX = mapToItem(lane,mouse.x,0).x
+                                updateDrag(lane.pointerX+lane.contentX)
+                            }
+                            function updateDrag(contentX) {
+                                const px = contentX-pair.x
+                                if (Math.abs(px-origin) < 3) { lane.stopDrag(); return }
+                                lane.dragOwner = drag
+                                lane.moving = pair.number
+                                lane.displacement = Math.max(-pair.x, Math.min(lane.contentWidth-pair.x-pair.width, px-origin))
+                                lane.destination = timeline.viewer.locate((pair.x+px)/timeline.scaleMs)
+                            }
+                            onCanceled: lane.stopDrag()
                             onReleased: mouse => {
-                                const delta = Math.round((mouse.x-origin)/timeline.scaleMs)
-                                const time = Math.max(0,Math.min(timeline.viewer.duration,(pair.x+mouse.x)/timeline.scaleMs))
+                                if (!action) return
+                                const px = lane.dragOwner === drag ? lane.pointerX+lane.contentX-pair.x : mapToItem(pair, mouse.x, 0).x
+                                const delta = Math.round((px-origin)/timeline.scaleMs)
+                                const time = Math.max(0,Math.min(timeline.viewer.duration,(pair.x+px)/timeline.scaleMs))
                                 const i = pair.number
-                                if (Math.abs(mouse.x-origin)<3) timeline.viewer.seek(time)
+                                lane.stopDrag()
+                                if (Math.abs(px-origin)<3) { timeline.picks = []; timeline.viewer.seek(time) }
                                 else if (action === 3) {
                                     const dest = timeline.viewer.locate(time)
-                                    if (dest !== i) timeline.commit(3,i,dest,dest)
+                                    if (dest !== i) timeline.moveClips(i,dest)
                                 } else if (action === 4 && delta)
                                     timeline.commit(4,i,Math.max(0,pair.segment.start+timeline.viewer.duration-timeline.viewer.sourceLength,Math.min(pair.segment.end-1,pair.segment.start+delta)),i)
                                 else if (action === 5 && delta)
                                     timeline.commit(5,i,Math.min(timeline.viewer.sourceLength,pair.segment.end+timeline.viewer.sourceLength-timeline.viewer.duration,Math.max(pair.segment.start+1,pair.segment.end+delta)),i)
                             }
-                            Rectangle { visible: drag.pressed; x: drag.mouseX; width: 2; height: parent.height; color: "white" }
+                            Rectangle { visible: drag.pressed && drag.action !== 3; x: drag.mouseX; width: 2; height: parent.height; color: "white" }
                         }
                     }
                 }
             }
+        }
+        Rectangle {
+            visible: lane.moving >= 0 && lane.destination !== lane.moving && !timeline.picks.includes(lane.destination)
+            readonly property var targetClip: timeline.rows[lane.destination]
+            readonly property real boundary: !targetClip ? 0 : targetClip.offset +
+                (lane.destination > lane.moving ? targetClip.end - targetClip.start : 0)
+            x: Math.max(0, Math.min(lane.contentWidth-width, boundary*timeline.scaleMs-width/2))
+            y: 24
+            z: 4
+            width: 3
+            height: lane.height-y
+            color: "#70e4ce"
         }
         Repeater {
             model: timeline.viewer.controls.layers
             delegate: Rectangle {
                 id: cue
                 readonly property int tid: timeline.app.trackOf(model)
-                readonly property bool active: timeline.selectedTrack === tid || timeline.app.chosen === index
-                readonly property bool grouped: timeline.selectedTrack === tid
-                readonly property bool movable: (kind === 0 || grouped) && !timeline.app.lockedTrack(tid) && !locked && timeline.viewer.duration > 0
+                readonly property bool active: grouped || timeline.app.chosen === index
+                readonly property bool grouped: timeline.selectedTrack === tid || (timeline.layerFocus && timeline.picks.includes(index))
+                readonly property bool movable: !timeline.app.lockedTrack(tid) && !locked && timeline.viewer.duration > 0
                 readonly property int leftTime: begin + (grouped && !locked ? timeline.trackDelta : handle.mode === 2 ? 0 : handle.delta)
                 readonly property int rightTime: finish + (grouped && !locked ? timeline.trackDelta : handle.mode === 1 ? 0 : handle.delta)
                 x: leftTime * timeline.scaleMs
@@ -566,6 +764,8 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     preventStealing: true
+                    property bool bypass: false
+                    property bool selecting: false
                     property bool draggedGroup: false
                     property int mode: 0
                     property real origin
@@ -577,38 +777,50 @@ Rectangle {
                     }
                     cursorShape: !cue.movable ? Qt.PointingHandCursor :
                         (pressed ? mode : edge(mouseX)) ? Qt.SizeHorCursor : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                    ToolTip.visible: (containsMouse || pressed) && kind === 0 && !editor.visible
+                    ToolTip.visible: (containsMouse || pressed) && !editor.visible
                     ToolTip.delay: pressed ? 0 : 600
-                    ToolTip.text: cue.grouped ? "Kéo để dịch thời gian cả dòng" : pressed ? (cue.leftTime/1000).toFixed(3) + " s  –  " + (cue.rightTime/1000).toFixed(3) + " s" : locked ? "Phụ đề đã khóa" : "Nhấp đúp để sửa • Kéo hai mép để chỉnh thời gian"
+                    ToolTip.text: cue.grouped && timeline.multiple ? "Kéo để di chuyển nhóm đã chọn" : cue.grouped ? "Kéo để dịch thời gian cả dòng" : pressed ? (cue.leftTime/1000).toFixed(3) + " s  –  " + (cue.rightTime/1000).toFixed(3) + " s" : !cue.movable ? "Đã khóa" : kind !== 0 ? "Kéo để di chuyển • Kéo hai mép để chỉnh thời gian" : "Nhấp đúp để sửa • Kéo hai mép để chỉnh thời gian"
                     onPressed: mouse => {
                         timeline.forceActiveFocus()
                         timeline.viewer.pause()
-                        if (!cue.grouped) { timeline.clearTrack(); timeline.layerFocus = kind === 0 }
+                        selecting = false
+                        if (timeline.selectedTrack !== cue.tid || (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                            selecting = timeline.pick(index,true,mouse.modifiers)
+                        if (selecting) return
                         origin = mapToItem(lane.contentItem,mouse.x,0).x
                         draggedGroup = false
                         mode = edge(mouse.x)
+                        if (cue.movable) lane.prepareEdges(index)
                         delta = 0
                     }
                     onPositionChanged: mouse => {
-                        if (!pressed || !cue.movable || editor.visible) return
-                        const dx = mapToItem(lane.contentItem,mouse.x,0).x - origin
+                        if (!pressed || selecting || !cue.movable || editor.visible) return
+                        bypass = !!(mouse.modifiers & Qt.AltModifier)
+                        lane.pointerX = mapToItem(lane,mouse.x,0).x
+                        updateDrag(lane.pointerX+lane.contentX)
+                    }
+                    function updateDrag(contentX) {
+                        const dx = contentX - origin
+                        if (Math.abs(dx) >= 3) lane.dragOwner = handle
                         const ms = Math.abs(dx)<3 ? 0 : Math.round(dx/timeline.scaleMs)
                         if (cue.grouped) {
                             if (ms) draggedGroup = true
-                            timeline.trackDelta = Math.max(Math.min(0,timeline.minShift), Math.min(Math.max(0,timeline.maxShift), ms))
+                            timeline.trackDelta = lane.snap(ms,[begin,finish],Math.min(0,timeline.minShift),Math.max(0,timeline.maxShift),bypass)
                             return
                         }
                         const low = mode === 2 ? begin+1-finish : -begin
                         const high = mode === 1 ? finish-begin-1 : timeline.viewer.duration-finish
-                        delta = Math.max(low, Math.min(high, ms))
+                        delta = lane.snap(ms,mode === 1 ? [begin] : mode === 2 ? [finish] : [begin,finish],low,high,bypass)
                     }
-                    onCanceled: { delta = 0; timeline.trackDelta = 0 }
+                    onCanceled: { lane.stopDrag(); delta = 0; timeline.trackDelta = 0 }
                     onReleased: {
-                        if (editor.visible) return
+                        lane.stopDrag()
+                        if (editor.visible || selecting) return
                         if (cue.grouped && draggedGroup) {
                             const shift = timeline.trackDelta
                             timeline.trackDelta = 0
-                            timeline.moveTrack(0,0,shift)
+                            if (timeline.multiple) timeline.movePicked(shift)
+                            else timeline.moveTrack(0,0,shift)
                             return
                         }
                         if (delta && cue.movable) {
@@ -620,7 +832,7 @@ Rectangle {
                         if (cue.grouped) timeline.clearTrack()
                         if (index < timeline.app.layers.count) timeline.app.choose(index,true)
                     }
-                    onDoubleClicked: if (cue.movable) timeline.editCaption(index)
+                    onDoubleClicked: if (kind === 0 && cue.movable) timeline.editCaption(index)
                 }
             }
         }

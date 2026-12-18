@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes
 import QtQuick.Layouts
 import CapCap
 
@@ -14,14 +15,7 @@ Rectangle {
         anchors.leftMargin: 16
         anchors.rightMargin: 12
         spacing: bar.width < 1380 ? 4 : 8
-        Button {
-            implicitWidth: 54
-            flat: true
-            text: bar.controls.license.active ? "PRO" : "Key"
-            onClicked: bar.controls.license.show()
-            ToolTip.visible: hovered
-            ToolTip.text: "Giấy phép và cập nhật"
-        }
+        ProButton { license: bar.controls.license }
         Button { implicitWidth: 72; text: "‹ Dự án"; flat: true; onClicked: bar.controls.home = true }
         Rectangle { implicitWidth: 1; implicitHeight: 22; color: Theme.border }
         ToolRail { controls: bar.controls }
@@ -35,13 +29,30 @@ Rectangle {
         }
         Button { implicitWidth: bar.width < 1240 ? 68 : 95; text: bar.width < 1240 ? "Bản sao" : "Lưu bản sao"; flat: true; onClicked: bar.controls.saveCopy() }
         Repeater {
-            model: bar.width >= 1220 ? ["◧", "◨"] : []
+            model: bar.width >= 1220 ? 2 : 0
             delegate: Button {
                 implicitWidth: 32
-                implicitHeight: 30
-                text: modelData
-                font.pixelSize: 18
-                flat: true
+                implicitHeight: 34
+                id: toggle
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: 7
+                    color: toggle.hovered ? Theme.border : toggle.checked ? Theme.panelRaised : "transparent"
+                    border.color: toggle.visualFocus ? Theme.accent : "transparent"
+                }
+                contentItem: Item {
+                    Shape {
+                        anchors.centerIn: parent
+                        width: 18
+                        height: 18
+                        ShapePath {
+                            fillColor: "transparent"
+                            strokeColor: toggle.checked ? "#a8caff" : Theme.muted
+                            strokeWidth: 1.5
+                            PathSvg { path: "M3 2.5 H15 Q17 2.5 17 4.5 V13.5 Q17 15.5 15 15.5 H3 Q1 15.5 1 13.5 V4.5 Q1 2.5 3 2.5 Z " + (index ? "M12 3 V15" : "M6 3 V15") }
+                        }
+                    }
+                }
                 checked: !bar.controls.focusView && (index ? bar.controls.showProps : bar.controls.showTools)
                 Accessible.name: index ? "Bảng thuộc tính" : "Bảng công cụ"
                 ToolTip.visible: hovered
@@ -53,12 +64,8 @@ Rectangle {
                 }
             }
         }
-        Button {
-            flat: true
-            implicitWidth: 76
-            text: "Tài nguyên"
-            ToolTip.visible: hovered
-            ToolTip.text: "Tải và quản lý model local"
+        ResourceButton {
+            compact: bar.width < 1400
             onClicked: bar.controls.openResources()
         }
         Button {
@@ -90,8 +97,8 @@ Rectangle {
             enabled: !!bar.controls.project
             onClicked: bar.controls.jobs.showTask("export")
             implicitWidth: bar.compact ? 90 : 106
-            implicitHeight: 32
-            background: Rectangle { radius: 6; color: !parent.enabled ? Theme.border : parent.down ? "#194b98" : parent.hovered ? "#3376dd" : "#2462bf" }
+            implicitHeight: 34
+            background: Rectangle { radius: 7; color: !parent.enabled ? Theme.border : parent.down ? "#194b98" : parent.hovered ? "#3376dd" : "#2462bf" }
             contentItem: Label { text: parent.text; color: parent.enabled ? "white" : Theme.muted; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
         }
     }

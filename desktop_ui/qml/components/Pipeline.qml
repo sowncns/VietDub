@@ -214,7 +214,8 @@ Dialog {
                 }
                 RowLayout {
                     visible: recognize.checked && method.currentIndex > 0
-                    ComboBox { Layout.fillWidth: true; model: flow.jobs.regions; currentIndex: flow.jobs.regionIndex; onActivated: flow.jobs.regionIndex = currentIndex }
+                    ComboBox { Layout.fillWidth: true; model: flow.jobs.regions; currentIndex: flow.jobs.regionIndex; onActivated: index => { flow.jobs.selectRegion(index); currentIndex = Qt.binding(() => flow.jobs.regionIndex) } }
+                    Button { text: flow.jobs.regionIndex===3 ? "Chỉnh vùng" : "Khoanh vùng"; onClicked: flow.jobs.selectRegion(3) }
                     ComboBox { Layout.fillWidth: true; model: flow.jobs.qualityNames; currentIndex: flow.jobs.qualityIndex; onActivated: flow.jobs.qualityIndex = currentIndex }
                 }
                 RowLayout {
@@ -293,6 +294,7 @@ Dialog {
                     ComboBox { Layout.fillWidth: true; model: flow.jobs.enhancementNames; currentIndex: flow.jobs.enhancementIndex; onActivated: flow.jobs.enhancementIndex = currentIndex }
                     ComboBox { Layout.fillWidth: true; model: flow.jobs.resolutions; currentIndex: flow.jobs.resolutionIndex; onActivated: flow.jobs.resolutionIndex = currentIndex }
                 }
+                ExportFolder { visible: flow.manual || render.checked; jobs: flow.jobs; enabled: !flow.active && !flow.jobs.running }
                 RowLayout {
                     visible: flow.manual ? !!flow.host.workspace.voicePath : render.checked && (voice.checked || flow.reuseVoice)
                     CheckBox { visible: flow.manual; text: "Dùng giọng đã tạo"; checked: flow.reuseVoice; onClicked: flow.reuseVoice = checked }
@@ -304,7 +306,7 @@ Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     color: Theme.muted
-                    text: "Tệp lưu tại output/Studio. " + (flow.manual || translate.checked ? "Phụ đề và ngữ cảnh sẽ được gửi tới dịch vụ dịch đã chọn. " : "") +
+                    text: "Phụ đề và âm thanh lưu tại output/Studio. " + (flow.manual || translate.checked ? "Phụ đề và ngữ cảnh sẽ được gửi tới dịch vụ dịch đã chọn. " : "") +
                         (!flow.manual && render.checked && !voice.checked ? (flow.reuseVoice && !translate.checked ? " Dùng giọng vừa tạo." : " Xuất với âm thanh gốc.") : "")
                 }
                 Item { Layout.fillHeight: true }
@@ -343,9 +345,9 @@ Dialog {
                 LogBox { jobs: flow.jobs; Layout.fillWidth: true; Layout.fillHeight: true }
             }
         }
-        ProgressBar { Layout.fillWidth: true; visible: flow.active; from: 0; to: Math.max(1, flow.steps.length); value: flow.current }
+        ProgressBar { Layout.fillWidth: true; visible: flow.active; from: 0; to: Math.max(1, flow.steps.length); value: flow.current + (flow.jobs.task === "translate" ? Math.max(0, flow.jobs.exportPercent) / 100 : 0) }
         RowLayout {
-            Label { Layout.fillWidth: true; elide: Text.ElideRight; text: flow.existing.some(r => r.locked) && !flow.active ? "Mở khóa phụ đề để dịch." : flow.status || (flow.manual ? "Chọn một bước để chạy" : "Chọn các bước cần chạy"); color: Theme.text }
+            Label { Layout.fillWidth: true; elide: Text.ElideRight; text: flow.active && flow.jobs.task === "translate" && flow.jobs.translationStatus ? flow.jobs.translationProgress : flow.existing.some(r => r.locked) && !flow.active ? "Mở khóa phụ đề để dịch." : flow.status || (flow.manual ? "Chọn một bước để chạy" : "Chọn các bước cần chạy"); color: Theme.text }
             Button {
                 visible: flow.manual && !flow.active && !!flow.voiceUrl.toString()
                 text: listen.playing ? "Dừng nghe" : "Nghe giọng dịch"

@@ -1,4 +1,5 @@
 #include "projects.h"
+#include "training.h"
 #include "updates.h"
 #include <QDir>
 #include <QDateTime>
@@ -19,6 +20,7 @@
 #include <QTimer>
 #include <QRegularExpression>
 
+static constexpr qint64 maxProjectBytes = 16 * 1024 * 1024;
 static QVariantMap readProject(QString path);
 static QString root() { return studioWorkspace(); }
 static QString codeRoot() {
@@ -57,6 +59,25 @@ static QStringList workerArgs(const QString &argument) {
 #else
     return {"-X","utf8",codeRoot()+"/desktop_ui/worker.py",argument};
 #endif
+}
+
+void Projects::apiKeyAction(int requestId, QVariantMap options) {
+    auto process = new QProcess(this);
+    prepareWorker(process);
+    auto finish = [this, process, requestId]() {
+        if (process->property("done").toBool()) return;
+        process->setProperty("done", true);
+        const auto result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        process->deleteLater();
+        emit apiKeyFinished(requestId, result["saved"].isBool(), result["saved"].toBool());
+    };
+    connect(process, &QProcess::finished, this, [finish](int, QProcess::ExitStatus){ finish(); });
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error){
+        if (error == QProcess::FailedToStart) finish();
+    });
+    process->start(pythonExecutable(), workerArgs("--api-key"));
+    process->write(QJsonDocument::fromVariant(options).toJson(QJsonDocument::Compact));
+    process->closeWriteChannel();
 }
 
 QVariantList Projects::translationPresets() const {
@@ -98,6 +119,38 @@ void Projects::cancel() {
     if (!worker) return;
     worker->setProperty("cancelled",true);
     worker->kill();
+}
+
+void Projects::stopSharing() {
+    ++sharingRevision;
+    uploadQueue.clear();
+    if (upload) upload->abort();
+}
+
+void Projects::sendNextBatch() {
+    if (upload || uploadQueue.isEmpty()) return;
+    if (!Training::allowed()) { stopSharing(); return; }
+    QNetworkRequest request(QUrl("https://tool.igourmet.io.vn/v1/training/subtitles"));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+    request.setTransferTimeout(15000);
+    auto reply = trainingNetwork.post(request,uploadQueue.takeFirst());
+    upload = reply;
+    connect(reply,&QNetworkReply::finished,this,[this,reply] {
+        upload = nullptr;
+        reply->deleteLater();
+        if (!Training::allowed()) { uploadQueue.clear(); return; }
+        const bool ok = reply->error()==QNetworkReply::NoError &&
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()==200 &&
+            QJsonDocument::fromJson(reply->readAll()).object().value("ok").toBool();
+        if (!ok) {
+            uploadQueue.clear();
+            emit sharingStatus("Chưa đồng bộ được phụ đề. Video đã xuất vẫn được giữ nguyên.");
+            return;
+        }
+        if (uploadQueue.isEmpty()) emit sharingStatus("Đã đồng bộ phụ đề để xét duyệt.");
+        sendNextBatch();
+    });
 }
 
 void Projects::run(QString task, QVariantMap options, QUrl input) {
@@ -155,7 +208,10 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
             } else if (line.startsWith("STUDIO ")) emit progress(QString::fromUtf8(line.mid(7)).trimmed());
         }
     });
-    auto finish = [this,p,folder,result] {
+    const auto revision = sharingRevision;
+    const bool optedIn = (task=="export" || task=="translate") && Training::allowed();
+    const auto exported = task=="export" && optedIn ? job : QVariantMap{};
+    auto finish = [this,p,folder,result,revision,optedIn,exported] {
         if (worker != p) return;
         worker = nullptr;
         QFile f(result);
@@ -165,6 +221,15 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
         if (p->property("cancelled").toBool()) data = {{"error","Đã hủy"}};
         data["_task"] = p->property("task").toString();
         if (data.contains("path")) data["url"] = QUrl::fromLocalFile(data["path"].toString());
+        if (!data.contains("error") && optedIn && revision==sharingRevision && Training::allowed()) {
+            if (data["_task"]=="translate") data["shareEligible"] = true;
+            if (!exported.isEmpty() && data.contains("path")) {
+                QSet<QString> styles;
+                for (const auto &preset: translationPresets()) styles.insert(preset.toMap().value("id").toString());
+                uploadQueue.append(Training::batches(exported,styles));
+                sendNextBatch();
+            }
+        }
         p->deleteLater();
         emit completed(data);
     };
@@ -225,7 +290,7 @@ bool Projects::updateMemory(QVariantList changes) {
 
 static QVariantMap readProject(QString path) {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly) || f.size() > 1048576) return {};
+    if (!f.open(QIODevice::ReadOnly) || f.size() > maxProjectBytes) return {};
     auto data = QJsonDocument::fromJson(f.readAll()).object();
     if (data["format"] != "capcap-studio-1" || !data["video"].isString()
         || data["name"].toString().trimmed().isEmpty()) return {};
@@ -292,7 +357,7 @@ bool Projects::updateFields(const QVariantMap &fields) {
     for (auto it = fields.cbegin(); it != fields.cend(); ++it) obj[it.key()] = QJsonValue::fromVariant(it.value());
     auto bytes = QJsonDocument(obj).toJson();
     QSaveFile out(path);
-    if (bytes.size()>1048576 || !out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit()) {
+    if (bytes.size()>maxProjectBytes || !out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit()) {
         emit failed("Không lưu được thay đổi trên dòng thời gian.");
         return {};
     }
@@ -451,7 +516,7 @@ void Projects::create(QVariantMap item) {
     item["image"] = QFileInfo(item.take("thumb").toUrl().toLocalFile()).fileName();
     auto bytes = QJsonDocument::fromVariant(item).toJson();
     QSaveFile out(path);
-    if (bytes.size()>1048576 || !out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit())
+    if (bytes.size()>maxProjectBytes || !out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit())
         return emit failed("Không lưu được dự án.");
     current = readProject(path);
     current["sourceUrl"] = source;

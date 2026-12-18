@@ -47,6 +47,20 @@ class EditStore(QObject):
                 self.memory.pop(change["key"],None)
         return True
     resourceProgress = Signal("QVariantMap")
+    apiKeyFinished = Signal(int, bool, bool)
+    @Slot(int, "QVariantMap")
+    def apiKeyAction(self, request, opts):
+        if not hasattr(self, "vault"):
+            self.vault = set()
+        account = (opts["provider"], opts["base"])
+        if opts["action"] == "save":
+            self.vault.add(account)
+        elif opts["action"] == "delete":
+            self.vault.discard(account)
+        self.apiKeyFinished.emit(request, True, account in self.vault)
+    @Slot()
+    def stopSharing(self):
+        self.stoppedSharing = True
     @Slot()
     def refreshVoices(self):
         self.refreshed = True
@@ -100,6 +114,8 @@ with TemporaryDirectory() as root:
         prefix = "singleton " if file.stem == "Theme" else ""
         entries.append(f"{prefix}{file.stem} 1.0 {file.name}")
     (module / "qmldir").write_text("\n".join(entries))
+    from PySide6.QtCore import QSettings
+    QSettings().remove("Privacy")
     engine = QQmlApplicationEngine()
     engine.warnings.connect(lambda messages: print(*[m.toString() for m in messages]))
     engine.addImportPath(root)
@@ -107,7 +123,6 @@ with TemporaryDirectory() as root:
     window = engine.rootObjects()[0]
     mode = window.findChild(QObject, "performanceMode")
     assert mode and mode.property("count") == 5
-    from PySide6.QtCore import QSettings
     previous = mode.property("currentIndex")
     for selection in (4, previous):
         mode.setProperty("currentIndex", selection)
@@ -227,14 +242,58 @@ with TemporaryDirectory() as root:
         print("Split, delete, undo and redo OK")
         QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
         QTest.qWait(100)
-        def drag_clip(start, end):
-            a = timeline.mapToScene(QPoint(start, 75)).toPoint()
-            b = timeline.mapToScene(QPoint(end, 75)).toPoint()
+        def drag_clip(start, end, y=75, preview=False):
+            a = timeline.mapToScene(QPoint(start, y)).toPoint()
+            b = timeline.mapToScene(QPoint(end, y)).toPoint()
             QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, a)
             QTest.mouseMove(window,b,50)
+            if preview:
+                assert lane.property("moving") == 0 and lane.property("destination") == 1
+                assert lane.property("displacement") > 0
             QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier,b)
             QTest.qWait(100)
-        drag_clip(165,round(timeline.width()-60))
+        def click_block(x, y, modifier=Qt.NoModifier):
+            point = timeline.mapToScene(QPoint(x, y)).toPoint()
+            QTest.mouseClick(window, Qt.LeftButton, modifier, point)
+            QTest.qWait(60)
+        player.setPosition(12000)
+        QTest.qWait(150)
+        QTest.keyClick(window, Qt.Key_B, Qt.ControlModifier)
+        QTest.qWait(100)
+        def starts():
+            return [c["start"] for c in timeline.property("rows").toVariant()]
+        assert starts() == [0,5000,12000], starts()
+        timeline.setProperty("zoom", 2)
+        QTest.qWait(60)
+        start = lane.mapToScene(QPoint(35,40)).toPoint()
+        edge = lane.mapToScene(QPoint(round(lane.width())-4,40)).toPoint()
+        QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,start)
+        QTest.mouseMove(window,edge,40)
+        QTest.qWait(150)
+        assert lane.property("contentX") > 0
+        QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,edge)
+        QTest.qWait(80)
+        assert lane.property("dragOwner") is None
+        QTest.keyClick(window,Qt.Key_Z,Qt.ControlModifier)
+        timeline.setProperty("zoom", 1)
+        lane.setProperty("contentX", 0)
+        QTest.qWait(100)
+        assert starts() == [0,5000,12000]
+        scale = timeline.property("scaleMs")
+        click_block(185,75)
+        click_block(round(155+8000*scale),75,Qt.ShiftModifier)
+        assert timeline.property("selectionCount") == 2
+        drag_clip(185,round(timeline.width()-60))
+        assert starts() == [12000,0,5000], starts()
+        for _ in range(2):
+            QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+            QTest.qWait(100)
+        assert starts() == [0,5000]
+        drag_clip(165,round(timeline.width()-60),preview=True)
+        assert lane.property("moving") == -1
+        QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+        QTest.qWait(100)
+        drag_clip(165,round(timeline.width()-60),round(61+3.5*timeline.property("trackHeight")),True)
         assert timeline.property("selected")==1
         QTest.keyClick(window, Qt.Key_Home)
         wait_until(lambda: player.position()==5000)
@@ -298,6 +357,34 @@ with TemporaryDirectory() as root:
         window.choose(0,True)
         QTest.qWait(100)
         print("Timeline subtitle move, resize, edit, delete and undo OK")
+        window.addLayer(0,"")
+        window.change("finish",12000)
+        window.change("begin",9000)
+        QTest.qWait(100)
+        before_group = [dict(r) for r in store.saved]
+        # A near miss should snap the first cue's end to the next cue.
+        dx = round((9000 - before_group[0]["finish"]) * timeline.property("scaleMs")) - 3
+        drag_cue(.5, dx)
+        assert store.saved[0]["finish"] == 9000, store.saved
+        QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+        QTest.qWait(100)
+        window.choose(1,True)
+        QTest.qWait(80)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.ControlModifier, cue_point(.5))
+        assert timeline.property("multiple")
+        drag_cue(.5, 50)
+        shifts = [r["begin"]-old["begin"] for r,old in zip(store.saved,before_group)]
+        assert shifts[0] == shifts[1] > 0, shifts
+        QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+        QTest.qWait(80)
+        assert store.saved == before_group
+        for _ in range(3):
+            QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+            QTest.qWait(60)
+        assert store.saved == [initial],store.saved
+        window.choose(0,True)
+        QTest.qWait(100)
+        print("Media and caption multi-select, move and undo OK")
         a = canvas.mapToScene(QPoint(round(canvas.width()*.5),round(canvas.height()*.82))).toPoint()
         QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,a)
         QTest.mouseMove(window,a+QPoint(0,-35),40)
@@ -309,18 +396,41 @@ with TemporaryDirectory() as root:
         QTest.mouseMove(window,corner+QPoint(-20,15),40)
         QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,corner+QPoint(-20,15))
         assert abs(store.saved[0]["pw"]-(.70-20/canvas.width())) < .01
-        image = Path(root)/"logo.png"
-        window.grabWindow().scaledToWidth(64).save(str(image))
+        image = Path(root)/"logo thử #1.png"
+        marker = window.grabWindow().scaledToWidth(64)
+        marker.fill(Qt.magenta)
+        assert marker.save(str(image))
         for kind in (1,2,3):
             before = window.grabWindow()
             window.addLayer(kind,QUrl.fromLocalFile(str(image)).toString() if kind==3 else "")
             QTest.qWait(250)
+            if kind == 3:
+                at = canvas.mapToScene(QPoint(round(canvas.width()*.85), round(canvas.height()*.125))).toPoint()
+                frame = window.grabWindow()
+                pixel = frame.pixelColor(at * frame.devicePixelRatio())
+                assert pixel.red()>240 and pixel.blue()>240 and pixel.green()<15, pixel.name()
+                print("Logo pixels visible")
             if kind==1 and os.environ["QSG_RHI_BACKEND"]=="d3d11":
                 after = window.grabWindow()
                 at = canvas.mapToScene(QPoint(int(canvas.width()*.25),int(canvas.height()*.85))).toPoint()
                 assert before.copy(at.x(),at.y(),100,15) != after.copy(at.x(),at.y(),100,15), "No blur change"
                 print("Blur pixels changed")
         assert [r["kind"] for r in store.saved]==[0,1,2,3]
+        logo = store.saved[3].copy()
+        fx_y = round(61 + 2.5 * timeline.property("trackHeight"))
+        right = round(155 + logo["finish"] * timeline.property("scaleMs")) - 4
+        drag_clip(right, right-90, fx_y)
+        shortened = store.saved[3].copy()
+        assert shortened["finish"] < logo["finish"]
+        drag_clip(right-150, right-110, fx_y)
+        moved_logo = store.saved[3]
+        assert moved_logo["begin"] > shortened["begin"]
+        assert moved_logo["finish"] - moved_logo["begin"] == shortened["finish"] - shortened["begin"]
+        for _ in range(2):
+            QTest.keyClick(window, Qt.Key_Z, Qt.ControlModifier)
+            QTest.qWait(80)
+        assert store.saved[3] == logo
+        print("Linked clip drag preview, FX resize, move and undo OK")
         for kind in (1,2):
             window.choose(kind,False)
             original = store.saved[kind].copy()
@@ -345,7 +455,30 @@ with TemporaryDirectory() as root:
         QTest.qWait(100)
         assert dialog.findChild(QObject,"sharedContext").property("text")=="Ngữ cảnh thử"
         dialog.close()
-        print("Context OK")
+        jobs = window.findChild(QObject,"studioJobs")
+        store.calls = []
+        jobs.showTask("context")
+        roles = jobs.findChild(QObject,"dialogueRoles")
+        roles.setProperty("checked",True)
+        jobs.run("")
+        assert store.calls[-1][1]["dialogueRoles"]
+        row = store.saved[0]
+        suggestion = dict(index=0,begin=row["begin"],finish=row["finish"],caption=row["caption"],
+                          previousSpeaker="",speaker="SPEAKER_00",listener="SPEAKER_01",relationship="Đệ tử")
+        store.completed.emit(dict(suggestions=[suggestion],sourceTrack=1,message="Gợi ý"))
+        jobs.applySuggestions()
+        QTest.qWait(80)
+        assert store.saved[0]["roleSuggestion"] and not store.saved[0]["listener"]
+        confirm = next(obj for obj in window.findChildren(QObject,"confirmDialogue") if obj.isVisible())
+        confirm.clicked.emit()
+        QTest.qWait(60)
+        assert store.saved[0]["listener"]=="SPEAKER_01" and store.saved[0]["dialogueConfirmed"]
+        assert store.saved[0]["relationship"]=="Đệ tử" and not store.saved[0]["roleSuggestion"]
+        window.history(True)
+        window.history(True)
+        window.choose(3,False)
+        roles.setProperty("checked",False)
+        print("Context, suggested listener, confirmation and undo OK")
         window.bulk("replace","Việt Nam","Studio",0)
         assert store.saved[0]["caption"]=="Chào Studio"
         window.history(True)
@@ -379,6 +512,13 @@ with TemporaryDirectory() as root:
             jobs.showTask(task)
             QTest.qWait(35)
             assert jobs.property("visible") and jobs.property("task")==task
+        jobs.showTask("ocr")
+        assert "hybrid" not in jobs.property("menuItems").toVariant()
+        speech = jobs.findChild(QObject, "ocrWithSpeech")
+        previous_speech = speech.property("checked")
+        speech.setProperty("checked", True)
+        assert jobs.property("combinedScan")
+        speech.setProperty("checked", previous_speech)
         jobs.showTask("translate")
         source_box = jobs.findChild(QObject, "sourceLanguage")
         source_box.setProperty("currentIndex", 1)
@@ -437,12 +577,12 @@ with TemporaryDirectory() as root:
             jobs.close()
         categories = jobs.property("groups").toVariant()
         keys = [key for group in categories for key in group["items"] + group.get("advanced", [])]
-        assert sorted(keys) == sorted(jobs.property("tasks").toVariant())
+        assert sorted(keys + ["hybrid"]) == sorted(jobs.property("tasks").toVariant())
         menu = window.findChild(QObject, "jobMenu")
         jobs.showTask("ocr")
-        assert menu.property("count") == 3
+        assert menu.property("count") == 2
         jobs.showTask("region")
-        assert menu.property("count") == 6 and menu.property("currentIndex") >= 0
+        assert menu.property("count") == 5 and menu.property("currentIndex") >= 0
         jobs.close()
         print("Library and inspector actions OK")
         QTest.qWait(250)
@@ -459,6 +599,21 @@ with TemporaryDirectory() as root:
         method.setProperty("currentIndex", 1)
         QTest.qWait(120)
         window.grabWindow().save(str(Path(os.environ["TEMP"]) / "studio-ocr-dialog.png"))
+        jobs.selectRegion(3)
+        picker = window.findChild(QObject,"ocrAreaDialog")
+        area = window.findChild(QObject,"ocrAreaCanvas")
+        wait_until(lambda: picker.property("visible") and area.width()>100)
+        QTest.qWait(250)
+        a = area.mapToScene(QPoint(round(area.width()*.2),round(area.height()*.3))).toPoint()
+        b = area.mapToScene(QPoint(round(area.width()*.8),round(area.height()*.6))).toPoint()
+        QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,a)
+        QTest.mouseMove(window,b,50)
+        QTest.mouseRelease(window,Qt.LeftButton,Qt.NoModifier,b)
+        picker.saveArea()
+        assert jobs.property("regionIndex")==3
+        assert all(abs(x-y)<.01 for x,y in zip(store.workspace["ocrRect"],[.2,.3,.6,.3]))
+        jobs.selectRegion(0)
+        print("Custom OCR rectangle OK")
         recognizer = window.findChild(QObject, "stepRecognizer")
         manual_model = window.findChild(QObject, "jobRecognizer")
         assert not recognizer.isVisible()
@@ -512,7 +667,7 @@ with TemporaryDirectory() as root:
             jobs.setProperty("sessionKey","test-dummy")
             assert jobs.property("keyReady")
             jobs.checkConnection()
-            assert store.calls[-1][0] == "check_api" and set(store.calls[-1][1]) == {"key","model","provider","base"}
+            assert store.calls[-1][0] == "check_api" and set(store.calls[-1][1]) == {"key","model","provider","base","useSavedKey"}
             store.completed.emit(dict(message="OK"))
             assert jobs.property("checkPassed") and jobs.property("checkMessage")=="OK"
             jobs.setProperty("styleText","Giữ tên nhân vật")
@@ -524,6 +679,19 @@ with TemporaryDirectory() as root:
             assert store.calls[-1][1]["model"] and store.calls[-1][1]["key"]=="test-dummy"
             store.completed.emit(dict(error="test-dummy"))
             assert "test-dummy" not in jobs.property("historyText")
+        jobs.keyAction("save")
+        assert jobs.property("savedKey") and not jobs.property("sessionKey")
+        jobs.switchProvider(6)
+        QTest.qWait(450)
+        assert not jobs.property("savedKey")
+        jobs.switchProvider(8)
+        QTest.qWait(450)
+        assert jobs.property("savedKey") and jobs.property("keyReady")
+        jobs.checkConnection()
+        assert store.calls[-1][1]["useSavedKey"] and not store.calls[-1][1]["key"]
+        store.completed.emit(dict(message="OK"))
+        jobs.keyAction("delete")
+        assert not jobs.property("keyReady")
         jobs.switchProvider(0)
         jobs.close()
         QTest.qWait(180)
@@ -585,10 +753,22 @@ with TemporaryDirectory() as root:
         assert store.calls[-1][0]=="translate"
         params = store.calls[-1][1]
         assert params["ai"] and params["provider"] == "openai_api" and params["key"] == "y" and params["model"] == "gpt-5-mini"
+        store.progress.emit("Đang dịch câu 13–24 · Đã dịch 12/30 câu (40%)")
+        store.progress.emit("Dịch [13/30] 100% → 100%")
+        assert jobs.property("exportPercent") == 40
+        assert "12/30" in jobs.property("translationProgress")
         print("Step 2 AI dropdown, provider change and API key input OK")
         assert store.calls[-1][1]["translationPreset"]=="zh_wuxia_xianxia"
         assert store.calls[-1][1]["style"]=="Cổ trang"
-        store.completed.emit(dict(cues=[dict(text="Chào")]))
+        # Changing the dropdown while a request is in flight must not relabel its results.
+        jobs.setProperty("stylePreset", "general_default")
+        assert jobs.property("effectivePreset") == "general_default"
+        store.completed.emit(dict(cues=[dict(text="Chào",sourceCaption="你好")],
+            translationPreset=params["translationPreset"],sourceLanguage="zh",language="vi",shareEligible=True))
+        QTest.qWait(80)
+        translated = next(r for r in store.saved if r.get("sourceType")=="translation")
+        assert translated["translationStyleId"]=="zh_wuxia_xianxia" and translated["draftCaption"]=="Chào"
+        assert not translated["shareEligible"]
         QTest.qWait(120)
         assert len(store.calls)==start_count+2 and not pipeline.property("active")
         run_manual(3)
@@ -596,7 +776,11 @@ with TemporaryDirectory() as root:
         store.completed.emit(dict(path=manual_file))
         QTest.qWait(100)
         assert len(store.calls)==start_count+3 and not pipeline.property("active")
+        folder = QUrl.fromLocalFile(root).toString()
+        jobs.setProperty("exportFolder", folder)
         run_manual(4)
+        assert store.calls[-1][1]["exportFolder"] == folder
+        jobs.setProperty("exportFolder", "")
         assert store.calls[-1][0]=="export" and store.calls[-1][1]["voice"]==manual_file
         assert len({item[1]["runId"] for item in store.calls[start_count:]})==1
         store.completed.emit(dict(path="manual.mp4"))
@@ -694,10 +878,30 @@ with TemporaryDirectory() as root:
     store.completed.emit(dict(_task="setup_resources",downloaded=[dict(id="sensevoice:model")]))
     QTest.qWait(60)
     assert store.refreshed and not setup.property("visible")
+    consent = window.findChild(QObject,"trainingConsent")
+    assert consent.property("visible") and not consent.property("sharingAllowed")
+    def answer_consent(name, expected):
+        button = window.findChild(QObject,name)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, button.mapToScene(QPoint(20,15)).toPoint())
+        QTest.qWait(80)
+        assert not consent.property("visible")
+        assert QSettings().value("Privacy/subtitleTrainingV3") == expected
+        assert consent.property("sharingAllowed") == (expected == "allow")
+    answer_consent("declineTraining","decline")
     setup.begin()
     setup.skip()
     store.completed.emit(dict(_task="setup_resources",error="Đã hủy"))
     QTest.qWait(60)
     assert not setup.property("visible")
     print("Startup model installation, progress, retry and skip OK")
+    assert not consent.property("visible")
+    window.findChild(QObject,"privacySettings").clicked.emit()
+    QTest.qWait(80)
+    answer_consent("allowTraining","allow")
+    consent.askOnce()
+    assert not consent.property("visible")
+    consent.open()
+    QTest.qWait(80)
+    answer_consent("declineTraining","decline")
+    print("Training consent opt-in, persistence and withdrawal OK")
     window.close()

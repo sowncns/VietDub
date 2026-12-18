@@ -31,7 +31,10 @@ Item {
             Image {
                 anchors.fill: parent
                 sourceSize.width: 1920
-                source: kind === 3 && /^file:\/\/\/[a-z]:\//i.test(asset) ? asset : ""
+                // Only local file URLs from the picker. Exclude network paths.
+                source: kind === 3 && (Qt.platform.os === "windows"
+                        ? /^file:\/\/\/[a-z]:\//i.test(asset)
+                        : /^file:\/\/\/[^/\\]/i.test(asset)) ? asset : ""
                 fillMode: Image.PreserveAspectFit
                 opacity: strength / 100
             }

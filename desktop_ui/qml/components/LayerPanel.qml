@@ -28,6 +28,40 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
     padding: 12
+    component PanelButton: Button {
+        id: action
+        Layout.fillWidth: true
+        implicitHeight: 36
+        hoverEnabled: true
+        opacity: enabled ? 1 : 0.55
+        background: Rectangle {
+            radius: 6
+            color: action.down || action.checked || action.highlighted ? Theme.accentSoft
+                 : action.hovered ? Theme.border : Theme.panelRaised
+            border.width: action.visualFocus || action.checked || action.highlighted ? 1 : 0
+            border.color: Theme.accent
+        }
+    }
+    component PanelInputBackground: Rectangle {
+        radius: 6
+        color: Theme.window
+        border.color: parent.activeFocus ? Theme.accent : Theme.border
+    }
+    component PanelField: TextField {
+        Layout.fillWidth: true
+        implicitHeight: 36
+        background: PanelInputBackground {}
+    }
+    component StepIndicator: Rectangle {
+        required property bool pressed
+        required property string symbol
+        implicitWidth: 36
+        height: parent.height
+        radius: 6
+        color: pressed ? Theme.accentSoft : Theme.panelRaised
+        Label { anchors.centerIn: parent; text: parent.symbol; font.pixelSize: 18 }
+    }
+
     Files.FileDialog {
         id: picker
         title: "Chọn logo"
@@ -44,11 +78,11 @@ ScrollView {
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
         ColumnLayout {
             visible: !panel.inspector
+            spacing: 6
             Layout.fillWidth: true
             Repeater {
                 model: panel.subtitle ? [0] : [1,2,3,4]
-                Button {
-                    Layout.fillWidth: true
+                PanelButton {
                     text: "+  " + panel.app.kinds[modelData]
                     enabled: panel.app.playerView.duration > 0
                     onClicked: {
@@ -59,50 +93,70 @@ ScrollView {
                     }
                 }
             }
-            Button {
-                Layout.fillWidth: true
+            PanelButton {
                 visible: panel.subtitle
                 text: "Nhập / xuất SRT"
                 onClicked: panel.app.jobs.showTask("import")
             }
-            Button {
-                Layout.fillWidth: true
+            PanelButton {
                 visible: !panel.subtitle
                 text: "Tìm vùng phụ đề"
                 onClicked: panel.app.jobs.showTask("region")
             }
             RowLayout {
-                Button { text: "Hoàn tác"; enabled: panel.app.undoLayers.length>0; onClicked: panel.app.history(true) }
-                Button { text: "Làm lại"; enabled: panel.app.redoLayers.length>0; onClicked: panel.app.history(false) }
-            }
-            Button {
                 Layout.fillWidth: true
+                spacing: 6
+                uniformCellSizes: true
+                PanelButton { text: "Hoàn tác"; enabled: panel.app.undoLayers.length>0; onClicked: panel.app.history(true) }
+                PanelButton { text: "Làm lại"; enabled: panel.app.redoLayers.length>0; onClicked: panel.app.history(false) }
+            }
+            PanelButton {
                 visible: panel.subtitle
                 text: "Bộ nhớ OCR và bản dịch"
                 onClicked: { panel.app.playerView.pause(); panel.app.memory.open() }
             }
-            TextField { id: search; Layout.fillWidth: true; visible: panel.subtitle; placeholderText: "Tìm lời thoại" }
-            Button { id: expand; visible: panel.subtitle; checkable: true; text: checked ? "Thu gọn" : "Sửa hàng loạt" }
+            PanelField { id: search; visible: panel.subtitle; placeholderText: "Tìm lời thoại" }
+            PanelButton { id: expand; visible: panel.subtitle; checkable: true; text: checked ? "Thu gọn" : "Sửa hàng loạt" }
             ColumnLayout {
                 visible: panel.subtitle && expand.checked
-                Label { color: Theme.muted; text: search.text ? "Các câu tìm thấy · trừ câu khóa" : "Tất cả câu · trừ câu khóa" }
-                TextField { id: replacement; Layout.fillWidth: true; placeholderText: "Thay bằng…" }
-                Button { text: "Thay nội dung"; enabled: !!search.text; onClicked: panel.app.bulk("replace",search.text,replacement.text,0) }
-                SpinBox { id: offset; from: -600000; to: 600000; stepSize: 100; editable: true }
-                Button { text: "Dịch thời gian (ms)"; onClicked: panel.app.bulk("shift",search.text,"",offset.value) }
-                Button { text: "Dùng kiểu câu đã chọn"; enabled: panel.matches; onClicked: panel.app.bulk("style",search.text,"",0) }
-                Button { text: "Dùng nhân vật đã chọn"; enabled: panel.matches; onClicked: panel.app.bulk("speaker",search.text,"",0) }
-                Button { text: "Khôi phục câu gốc"; onClicked: panel.app.bulk("restore",search.text,"",0) }
+                Layout.fillWidth: true
+                spacing: 6
+                Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; text: search.text ? "Các câu tìm thấy · trừ câu khóa" : "Tất cả câu · trừ câu khóa" }
+                PanelField { id: replacement; placeholderText: "Thay bằng…" }
+                PanelButton { text: "Thay nội dung"; enabled: !!search.text; onClicked: panel.app.bulk("replace",search.text,replacement.text,0) }
+                SpinBox {
+                    id: offset
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    from: -600000
+                    to: 600000
+                    stepSize: 100
+                    editable: true
+                    background: PanelInputBackground {}
+                    down.indicator: StepIndicator {
+                        x: offset.mirrored ? offset.width - width : 0
+                        pressed: offset.down.pressed
+                        symbol: "−"
+                    }
+                    up.indicator: StepIndicator {
+                        x: offset.mirrored ? 0 : offset.width - width
+                        pressed: offset.up.pressed
+                        symbol: "+"
+                    }
+                }
+                PanelButton { text: "Dịch thời gian (ms)"; onClicked: panel.app.bulk("shift",search.text,"",offset.value) }
+                PanelButton { text: "Dùng kiểu câu đã chọn"; enabled: panel.matches; onClicked: panel.app.bulk("style",search.text,"",0) }
+                PanelButton { text: "Dùng nhân vật đã chọn"; enabled: panel.matches; onClicked: panel.app.bulk("speaker",search.text,"",0) }
+                PanelButton { text: "Khôi phục câu gốc"; onClicked: panel.app.bulk("restore",search.text,"",0) }
             }
             Label { text: "Trên dòng thời gian"; color: Theme.muted; topPadding: 10 }
             Repeater {
                 model: panel.app.layers
-                Button {
-                    Layout.fillWidth: true
+                PanelButton {
                     Layout.minimumWidth: 0
                     visible: (kind === 0) === panel.subtitle && (!panel.subtitle || caption.toLowerCase().includes(search.text.toLowerCase()))
                     highlighted: panel.app.chosen === index || (panel.groupFX && kind !== 0)
-                    text: panel.app.playerView.clock(begin) + "   " + (caption || panel.app.kinds[kind])
+                    text: (model.roleSuggestion ? "AI · " : "") + panel.app.playerView.clock(begin) + "   " + (caption || panel.app.kinds[kind])
                     onClicked: panel.app.choose(index,true)
                     contentItem: Label { text: parent.text; elide: Text.ElideRight; color: Theme.text }
                 }
@@ -182,14 +236,77 @@ ScrollView {
             }
             CheckBox { visible: panel.row?.kind===1 && !panel.covering; enabled: !panel.row?.locked; text: "Bám chữ trong đoạn"; checked: panel.row?.follow ?? false; onClicked: panel.app.change("follow",checked) }
             Button { visible: panel.row?.kind===3; text: "Thay ảnh"; onClicked: {panel.replaceLogo=true;picker.open()} }
-            ComboBox {
-                visible: panel.subtitle
+            ColumnLayout {
+                id: roles
                 Layout.fillWidth: true
-                property var profiles: panel.app.workspace.profiles || {}
-                property var ids: Object.keys(profiles)
-                model: ["Chưa gán nhân vật"].concat(ids.map(k=>profiles[k].name || k))
-                currentIndex: ids.indexOf(panel.row?.speaker || "")+1
-                onActivated: panel.app.change("speaker",ids[currentIndex-1] || "")
+                visible: panel.subtitle
+                enabled: !panel.row?.locked
+                readonly property var profiles: panel.app.workspace.profiles || {}
+                readonly property var ids: Object.keys(profiles)
+                readonly property var listeners: ids.filter(id => id !== panel.row?.speaker)
+                readonly property var rule: profiles[panel.row?.speaker]?.relations?.[panel.row?.listener] || {}
+                readonly property var suggestion: {
+                    try { return panel.row?.roleSuggestion ? JSON.parse(panel.row.roleSuggestion) : null }
+                    catch (e) { return null }
+                }
+                function name(id) { return profiles[id]?.name || id }
+                RowLayout {
+                    Label { text: "Hội thoại"; font.bold: true }
+                    Item { Layout.fillWidth: true }
+                    Button { flat: true; text: "Nhân vật"; onClicked: panel.app.openContext() }
+                }
+                Label {
+                    visible: !!roles.suggestion
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    color: "#8dcaff"
+                    text: roles.suggestion ? "AI gợi ý · " + roles.name(roles.suggestion.speaker) + " → " +
+                          roles.name(roles.suggestion.listener) + (roles.suggestion.relationship ? " · "+roles.suggestion.relationship : "") : ""
+                }
+                RowLayout {
+                    visible: !!roles.suggestion
+                    PanelButton {
+                        objectName: "confirmDialogue"
+                        text: "Xác nhận"
+                        onClicked: panel.app.setDialogue(Object.assign({}, roles.suggestion, {dialogueConfirmed:true,roleSuggestion:""}))
+                    }
+                    PanelButton { text: "Bỏ qua"; onClicked: panel.app.setDialogue({roleSuggestion:""}) }
+                }
+                ComboBox {
+                    Layout.fillWidth: true
+                    Accessible.name: "Người nói"
+                    model: ["Chưa gán"].concat(roles.ids.map(k=>roles.name(k)))
+                    displayText: "Người nói · " + currentText
+                    currentIndex: roles.ids.indexOf(panel.row?.speaker || "")+1
+                    onActivated: panel.app.setDialogue(panel.app.speakerFields(panel.row,roles.ids[currentIndex-1] || ""))
+                }
+                ComboBox {
+                    objectName: "listenerBox"
+                    Layout.fillWidth: true
+                    enabled: !!panel.row?.speaker
+                    Accessible.name: "Người nghe"
+                    model: ["Chưa rõ"].concat(roles.listeners.map(k=>roles.name(k)))
+                    displayText: "Người nghe · " + currentText
+                    currentIndex: roles.listeners.indexOf(panel.row?.listener || "")+1
+                    onActivated: panel.app.setDialogue({listener:roles.listeners[currentIndex-1] || "",relationship:"",
+                        roleSuggestion:"",dialogueConfirmed:true})
+                }
+                PanelField {
+                    visible: !!panel.row?.listener
+                    Accessible.name: "Quan hệ của người nói với người nghe"
+                    placeholderText: roles.rule.relationship || "Quan hệ với người nghe"
+                    text: panel.row?.relationship || ""
+                    maximumLength: 100
+                    onTextEdited: panel.app.setDialogue({relationship:text,dialogueConfirmed:true,roleSuggestion:""})
+                }
+                Label {
+                    visible: !!panel.row?.listener
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Theme.muted
+                    text: "Tự xưng: " + (roles.rule.self || "—") + "   ·   Gọi: " + (roles.rule.address || "—")
+                }
             }
             TextArea {
                 id: captionField

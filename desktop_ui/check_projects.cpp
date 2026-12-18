@@ -1,4 +1,5 @@
 #include "projects.h"
+#include "training.h"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <QDir>
@@ -13,6 +14,43 @@ int main(int argc, char **argv) {
     auto previous = QDir::currentPath();
     QTemporaryDir tmp;
     if (!tmp.isValid() || !QDir::setCurrent(tmp.path())) return 3;
+    QCoreApplication::setOrganizationName("VietDubTests");
+    QCoreApplication::setApplicationName("Training");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,tmp.path());
+    if (Training::allowed()) return 24;
+    QSettings().setValue("Privacy/subtitleTrainingV3","allow");
+    if (!Training::allowed()) return 25;
+    QSettings().setValue("Privacy/subtitleTrainingV3","decline");
+    if (Training::allowed()) return 26;
+    QVariantMap row{{"kind",0},{"shown",true},{"subtitleTrack",4},{"sourceType","translation"},
+        {"translationStyleId","zh_wuxia_xianxia"},{"translationSource","zh"},{"language","vi"},
+        {"original","师父"},{"draftCaption","Thầy"},{"caption","Sư phụ"},{"shareEligible",true}};
+    QVariantMap project{{"workspace",QVariantMap{{"translationPreset","general_default"},{"translationStyle","private instructions"}}},
+        {"layers",QVariantList{row}},{"video","private.mp4"}};
+    const QSet<QString> styles{"zh_wuxia_xianxia","general_default"};
+    auto payload = Training::batches(project,styles);
+    if (payload.size()!=1 || payload[0].contains("private")) return 27;
+    auto sample = QJsonDocument::fromJson(payload.first()).object()["samples"].toArray().first().toObject();
+    if (sample["style"]!="zh_wuxia_xianxia" || sample["draft"]!="Thầy" || sample["translation"]!="Sư phụ") return 28;
+    for (auto field: {"shareEligible","shown","draftCaption","translationStyleId"}) {
+        auto invalid = row;
+        invalid.remove(field);
+        project["layers"] = QVariantList{invalid};
+        if (!Training::batches(project,styles).isEmpty()) return 29;
+    }
+    row["translationRun"]="local-only";
+    row["translationIndex"]=1;
+    row["apiMode"]=true;
+    auto prev=row, next=row;
+    prev["translationIndex"]=0;
+    prev["original"]="你好";
+    next["translationIndex"]=2;
+    next["shown"]=false;
+    project["layers"]=QVariantList{row, next, prev};
+    const auto batch=Training::batches(project,styles).first();
+    const auto api=QJsonDocument::fromJson(batch).object()["samples"].toArray().first().toObject();
+    if (api["previous"]!="你好" || api["following"]!="" || batch.contains("local-only")) return 31;
     Projects store;
     if (store.translationPresets().size()<11) return 22;
     const QString key = "zh:你好/世界";

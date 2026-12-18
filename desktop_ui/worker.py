@@ -94,8 +94,13 @@ def assign_speakers(cues, turns):
     return cues
 
 
+_active_key = ""
+
+
 def progress(*args):
     message = " ".join(str(arg) for arg in args if arg is not None)
+    if _active_key:
+        message = message.replace(_active_key, "***")
     for line in message.splitlines():
         print("STUDIO " + line, flush=True)
 
@@ -114,6 +119,17 @@ def analyze(task, cues, job, work):
     from translation.video_summary import transcript_snapshot
     service = TranslationOrchestrator()
     args = dict(progress=progress,is_canceled=lambda:False)
+    if task=="context" and opts.get("dialogueRoles"):
+        from translation.dialogue_roles import suggest_roles
+        rows = subtitle_rows(job)
+        track = track_id(rows[0])
+        if workspace.get("lockedTracks", {}).get(str(track)):
+            raise ValueError("Mở khóa dòng phụ đề trước khi phân tích.")
+        source = (rows, workspace.get("profiles", {}), workspace.get("context", ""))
+        suggestions = service._run_video_analysis(suggest_roles, source, "", json_reply_key="roles", **args)
+        return {"suggestions": suggestions, "sourceTrack": track,
+                "message": f"{len(suggestions)} câu có gợi ý. Kiểm tra trong Thuộc tính phụ đề." if suggestions
+                           else "Chưa đủ căn cứ hoặc các câu đã được xác nhận."}
     if task=="context":
         text = service.extract_dialogue_context(cues,src_lang=opts["source"],target_lang=opts["target"],
             existing_context=workspace.get("context",""))
@@ -151,7 +167,8 @@ def subtitle_rows(job):
     hidden = job.get("workspace",{}).get("hiddenTracks",{})
     rows = [r for r in job.get("layers",[]) if r["kind"]==0 and r.get("shown",True)]
     ids = {track_id(r) for r in rows}
-    active = 1 if job["task"] in ("translate","original") and 1 in ids else max(
+    use_original = job["task"] in ("translate","original") or (job["task"] == "context" and job.get("options", {}).get("dialogueRoles"))
+    active = 1 if use_original and 1 in ids else max(
         (i for i in ids if not hidden.get(str(i))),default=-1)
     return sorted((r for r in rows if track_id(r)==active),key=lambda r:r["begin"])
 
@@ -573,6 +590,14 @@ def _read_ocr(job, speech_job=None):
     # Each Studio job owns its worker process. Honor its selected scan area.
     os.environ["OCR_SUBTITLE_REGION"] = opts["region"]
     os.environ.pop("OCR_SUBTITLE_RECT", None)
+    if opts["region"] == "custom":
+        rect = opts.get("ocrRect")
+        if not isinstance(rect, list) or len(rect) != 4 or not all(type(v) in (int, float) and 0 <= v <= 1 for v in rect):
+            raise ValueError("Hãy khoanh lại vùng OCR trên video.")
+        x, y, width, height = rect
+        if not width or not height or x + width > 1.000001 or y + height > 1.000001:
+            raise ValueError("Vùng OCR nằm ngoài video.")
+        os.environ["OCR_SUBTITLE_RECT"] = ",".join(map(str, rect))
     stat = Path(video).stat()
     smart = quality in ("standard","balanced") and opts.get("smartOCR", True)
     key = [3, smart, str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
@@ -632,6 +657,36 @@ API_PRESETS = {
     "openai_api": "https://api.openai.com/v1/",
     "google_ai_studio": "https://generativelanguage.googleapis.com/v1beta/openai/",
 }
+
+
+def api_credential(opts, action):
+    # Store only in the OS vault, never in the workspace, result file or settings.
+    import keyring
+    provider = opts["provider"]
+    if provider not in (*API_PRESETS, "openai", "ollama"):
+        raise ValueError("Dịch vụ không hỗ trợ lưu API key.")
+    base = API_PRESETS.get(provider) or opts.get("base", "").strip()
+    account = provider + "-" + hashlib.sha256(base.encode()).hexdigest()
+    service = "VietDub.Translation"
+    vault = keyring.get_keyring()
+    if type(vault).__module__ not in ("keyring.backends.SecretService", "keyring.backends.Windows",
+                                     "keyring.backends.macOS", "keyring.backends.kwallet"):
+        raise ValueError("Không mở được kho khóa hệ điều hành.")
+    if action == "save":
+        key = opts.get("key", "").strip()
+        if not key:
+            raise ValueError("Thiếu API key.")
+        vault.set_password(service, account, key)
+        return True
+    if action == "delete":
+        vault.delete_password(service, account)
+        return False
+    value = vault.get_password(service, account)
+    if action == "use":
+        if not value:
+            raise ValueError("Không tìm thấy API key đã lưu.")
+        opts["key"] = value
+    return bool(value)
 
 
 def check_api(opts):
@@ -838,7 +893,9 @@ def translate_cues(job, cues, translator):
     pairs = dict(opts.get("pairs", [])) if use_memory else {}
     texts = [c["text"].strip() for c in cues]
     prefix = opts.get("memoryPrefix") or f"{source} → {target}:"
-    missing = [i for i, text in enumerate(texts) if text not in pairs]
+    # A generic cached translation can have the wrong pronouns for this pair.
+    addressed = {i for i,c in enumerate(cues) if c.get("listener") and c.get("speaker")}
+    missing = [i for i, text in enumerate(texts) if text not in pairs or i in addressed]
     output = [dict(c, text=pairs.get(text, text)) for c, text in zip(cues, texts)]
     learned = {}
     ambiguous = set()
@@ -853,6 +910,10 @@ def translate_cues(job, cues, translator):
         original = " ".join(texts[index].split())
         progress(f"{label} [{index + 1}/{len(cues)}] {original} → {text}")
 
+    def batch_started(start, size):
+        first, last = missing[start] + 1, missing[start + size - 1] + 1
+        progress(f"Đang dịch câu {first}–{last} · Đã dịch {len(logged)}/{len(cues)} câu ({len(logged)*100//len(cues)}%)")
+
     def on_batch(start, segments):
         # The provider sees only memory misses. Map back to original cue numbers.
         for index, segment in zip(missing[start:start + len(segments)], segments):
@@ -862,7 +923,7 @@ def translate_cues(job, cues, translator):
     if len(missing) < len(cues):
         progress("Dùng lại bản dịch", len(cues)-len(missing), "câu")
         for index, text in enumerate(texts):
-            if text in pairs:
+            if text in pairs and index not in addressed:
                 log_translation(index, pairs[text], "Bộ nhớ")
     if missing:
         workspace = job.get("workspace", {})
@@ -897,8 +958,22 @@ def translate_cues(job, cues, translator):
             override = "google_ai_studio" if selected == "google_ai_studio" else "openai"
         else:
             override = selected if opts["ai"] else "google"
+        api_translation = selected in API_PRESETS or selected == "openai"
+        segments = []
+        for i in missing:
+            cue = cues[i]
+            if i in addressed:
+                a, b = cue["speaker"], cue["listener"]
+                rule = workspace.get("profiles", {}).get(a, {}).get("relations", {}).get(b, {})
+                relation = cue.get("relationship") or rule.get("relationship", "")
+                tag = f"{a} → {b}"
+                if relation:
+                    tag += " | " + relation.replace("]", "").replace("\n", " ")[:100]
+                cue = dict(cue, metadata={"speaker": tag})
+            segments.append(cue)
         result = translator.translate_segments(
-            segments=[cues[i] for i in missing], src_lang=source, target_lang=target,
+            **({"progressive_batch_size": 12, "batch_started": batch_started} if api_translation else {}),
+            segments=segments, src_lang=source, target_lang=target,
             require_ai=selected in API_PRESETS or (
                 bool(opts["ai"]) and selected in ("openai","google_ai_studio","ollama") and bool(str(opts.get("key") or "").strip())),
             enable_polish=opts["ai"], override_provider=override,
@@ -910,12 +985,14 @@ def translate_cues(job, cues, translator):
             translated = segment["text"].strip()
             log_translation(i, translated, "Dịch")
             output[i]["text"] = translated
-            if use_memory and result.stage == "ai_direct" and translated and texts[i]:
+            if api_translation and opts.get("key", "").strip() and result.stage == "ai_direct":
+                output[i]["apiMode"] = True
+            if i not in addressed and use_memory and result.stage == "ai_direct" and translated and texts[i]:
                 if texts[i] in learned and learned[texts[i]] != translated:
                     ambiguous.add(texts[i])
                 learned[texts[i]] = translated
-    for text, row in zip(texts,output):
-        if opts["ai"] and text:
+    for i, (text, row) in enumerate(zip(texts,output)):
+        if opts["ai"] and text and i not in addressed:
             row["memoryKey"] = prefix + text
     return {"cues":output, "learned":[{"key":prefix+k,"text":v} for k,v in learned.items()
                                       if k not in ambiguous and k != v]}
@@ -967,7 +1044,21 @@ def output_path(job, suffix):
     if not run_id.isascii() or not run_id.isalnum() or len(run_id) > 40:
         run_id = uuid.uuid4().hex[:10]
     stem = Path(job["video"]).stem[:70]
-    path = ROOT/"output"/"Studio"/f"{stem}-{run_id}-{suffix}"
+    directory = ROOT / "output" / "Studio"
+    folder = job["options"].get("exportFolder")
+    if job.get("task") == "export" and folder:
+        uri = urlparse(folder)
+        if uri.scheme != "file" or (uri.netloc and os.name != "nt"):
+            raise ValueError("Hãy chọn thư mục trên máy tính.")
+        directory = Path(url2pathname(("//" + uri.netloc if uri.netloc else "") + uri.path))
+        if not directory.is_absolute() or not directory.is_dir():
+            raise ValueError("Thư mục lưu video không còn tồn tại. Hãy chọn lại thư mục.")
+        try:
+            with tempfile.NamedTemporaryFile(dir=directory):
+                pass
+        except OSError as exc:
+            raise ValueError("Không ghi được vào thư mục lưu video. Hãy chọn thư mục khác.") from exc
+    path = directory / f"{stem}-{run_id}-{suffix}"
     if path.exists():
         path = path.with_name(f"{stem}-{run_id}-{uuid.uuid4().hex[:6]}-{suffix}")
     return path
@@ -1184,6 +1275,28 @@ def _recognize_speech(job, work, cues=None):
     return cues
 
 
+FREE_EXPORT_MS = 10 * 60 * 1000
+
+
+def export_duration_ms(job):
+    # Use the same edit list as render(), including repeated source ranges.
+    clips = job.get("clips")
+    if clips:
+        total = 0
+        for clip in clips:
+            start, end = int(clip["start"]), int(clip["end"])
+            if not 0 <= start < end:
+                raise ValueError("Đoạn video không hợp lệ.")
+            total += end - start
+        return total
+    if not job.get("video"):
+        return None
+    raw = subprocess.check_output([FFPROBE, "-v", "error", "-show_entries",
+                                   "format=duration", "-of", "json", job["video"]])
+    duration = json.loads(raw).get("format", {}).get("duration")
+    return float(duration) * 1000 if duration and duration != "N/A" else None
+
+
 def run_task(job, work):
     import shutil
     task,opts = job["task"],job["options"]
@@ -1198,11 +1311,17 @@ def run_task(job, work):
     if task in ("license_activate","license_status","license_update"):
         from services.studio_license import handle
         return handle(task,opts)
-    if task in ("export","draft","mux","join","split"):
+    duration = export_duration_ms(job) if task == "export" else None
+    free_export = duration is not None and 0 < duration <= FREE_EXPORT_MS
+    if task in ("export","draft","mux","join","split") and not free_export:
         from services.studio_license import handle
         grant = handle("license_status",{})
         if not grant.get("active"):
-            return {"licenseRequired": True, "error": grant.get("error") or grant["message"]}
+            message = grant.get("error") or grant["message"]
+            if task == "export" and not grant.get("error"):
+                message = ("Video dài hơn 10 phút. Nâng cấp PRO hoặc cắt còn tối đa 10 phút."
+                           if duration and duration > FREE_EXPORT_MS else "Không xác định được thời lượng video.")
+            return {"licenseRequired": True, "error": message}
     if task == "check_api":
         return check_api(opts)
     if task == "setup_resources":
@@ -1342,10 +1461,17 @@ def run_task(job, work):
         os.environ["CAPCAP_TRANSLATION_PRESET_ID"] = opts.get("translationPreset") or "general_default"
         from translation.orchestrator import TranslationOrchestrator
         for row, cue in zip(rows, cues):
+            if row.get("listener") and row.get("listener") != cue["speaker"]:
+                cue.update(listener=row["listener"], relationship=row.get("relationship", ""))
             key = row.get("memoryKey", "")
             if row.get("sourceType") == "translation" and key.startswith(opts["source"] + " → ") and ":" in key:
                 cue["text"] = key.split(":",1)[1]
-        return dict(translate_cues(job,cues,TranslationOrchestrator()),sourceTrack=track_id(rows[0]),language=opts["target"])
+        originals = [cue["text"] for cue in cues]
+        translated = translate_cues(job,cues,TranslationOrchestrator())
+        for source, result in zip(originals, translated["cues"], strict=True):
+            result["sourceCaption"] = source
+        return dict(translated, translationRun=uuid.uuid4().hex, sourceTrack=track_id(rows[0]), language=opts["target"],
+                    sourceLanguage=opts["source"], translationPreset=opts.get("translationPreset") or "general_default")
     elif task=="voice":
         from services.workflow_runtime import WorkflowRuntime
         name = opts["name"]
@@ -1373,6 +1499,14 @@ def run_task(job, work):
 
 def main():
     request = {}
+    if sys.argv[1]=="--api-key":
+        try:
+            opts = json.load(sys.stdin)
+            saved = api_credential(opts, opts["action"])
+            print(json.dumps({"saved": saved}))
+        except Exception:
+            print(json.dumps({"error": True}))
+        return
     if sys.argv[1]=="--voices":
         from services.studio_enhance import devices
         print(json.dumps(dict(voices=voice_catalog(), devices=devices(FFMPEG))))
@@ -1380,6 +1514,14 @@ def main():
     target = Path(sys.argv[1])
     try:
         request = json.load(sys.stdin)
+        options = request.get("options", {})
+        if options.get("useSavedKey") and not options.get("key"):
+            try:
+                api_credential(options, "use")
+            except Exception:
+                raise ValueError("Không đọc được API key đã lưu. Hãy mở khóa kho bảo mật hoặc nhập lại.") from None
+        global _active_key
+        _active_key = options.get("key", "").strip()
         monitor = None
         if request.get("task") in ("ocr","stt","hybrid","identity","speakers","voice","export","preview","mux","split","join","revoice","clone","mixdown","audio","draft"):
             from services.studio_memory import Monitor, MODES

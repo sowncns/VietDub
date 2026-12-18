@@ -63,6 +63,8 @@ class TranslationOrchestrator:
         project_root: str = "",
         cache_root: str = "",
         require_ai: bool = False,
+        progressive_batch_size: int = 0,
+        batch_started=None,
     ) -> TranslationResult:
         if not segments:
             return TranslationResult(success=False, errors=["No segments to translate."], stage="input")
@@ -179,6 +181,8 @@ class TranslationOrchestrator:
                             if context_guidance:
                                 print("[Translation Cache] Reusing saved dialogue context.", flush=True)
                             else:
+                                if progressive_batch_size and status_callback:
+                                    status_callback("Đang phân tích ngữ cảnh trước khi dịch", "")
                                 context_guidance = learn_dialogue_context(
                                     source_segments=segments,
                                     polisher=polisher,
@@ -220,6 +224,8 @@ class TranslationOrchestrator:
                             context_guidance=context_guidance,
                             polish_batch_size=polish_batch_size or 0,
                             batch_callback=remember_ai_batch,
+                            progressive_batch_size=progressive_batch_size,
+                            batch_started=batch_started,
                             base_segments=segments,
                             is_canceled=is_canceled,
                             batch_cache=batch_cache,
@@ -755,6 +761,8 @@ class TranslationOrchestrator:
         context_guidance: str = "",
         polish_batch_size: int,
         batch_callback=None,
+        progressive_batch_size: int = 0,
+        batch_started=None,
         base_segments: list[dict] | None = None,
         is_canceled=None,
         batch_cache=None,
@@ -767,13 +775,16 @@ class TranslationOrchestrator:
         # on a cue count though: long subtitle files can still exceed a
         # provider's practical context/output budget.  The same boundaries
         # are used for source and draft text, preventing misaligned rewrites.
+        if progressive_batch_size > 0:
+            polish_batch_size = progressive_batch_size
         batches, full_context_request = self._build_ai_batches(
             source_texts=source_texts,
             translated_texts=translated_texts,
             source_speakers=source_speakers,
             requested_max_segments=polish_batch_size,
             provider_type=provider_type,
-            **({"force_ordered": True} if batch_cache and batch_cache.uses_ordered_plan(polish_batch_size) else {}),
+            force_ordered=(0 < progressive_batch_size < len(source_texts) or
+                           bool(batch_cache and batch_cache.uses_ordered_plan(polish_batch_size))),
         )
         if not full_context_request:
             print(
@@ -807,6 +818,7 @@ class TranslationOrchestrator:
                     context_guidance=context_guidance,
                     max_workers=1 if full_context_request else min(len(batches), worker_limit),
                     batch_callback=batch_callback,
+                    batch_started=batch_started,
                     base_segments=base_segments,
                     provider_type=provider_type,
                     is_canceled=is_canceled,
@@ -822,6 +834,7 @@ class TranslationOrchestrator:
                     custom_system_prompt=custom_system_prompt,
                     context_guidance=context_guidance,
                     batch_callback=batch_callback,
+                    batch_started=batch_started,
                     base_segments=base_segments,
                     provider_type=provider_type,
                     is_canceled=is_canceled,
@@ -860,6 +873,7 @@ class TranslationOrchestrator:
                         context_guidance=context_guidance,
                         max_workers=min(len(fallback_batches), worker_limit),
                         batch_callback=batch_callback,
+                        batch_started=batch_started,
                         base_segments=base_segments,
                         provider_type=provider_type,
                         is_canceled=is_canceled,
@@ -875,6 +889,7 @@ class TranslationOrchestrator:
                         custom_system_prompt=custom_system_prompt,
                         context_guidance=context_guidance,
                         batch_callback=batch_callback,
+                        batch_started=batch_started,
                         base_segments=base_segments,
                         provider_type=provider_type,
                         is_canceled=is_canceled,
@@ -905,6 +920,7 @@ class TranslationOrchestrator:
         custom_system_prompt: str = "",
         context_guidance: str = "",
         batch_callback=None,
+        batch_started=None,
         base_segments: list[dict] | None = None,
         provider_type: str = "",
         is_canceled=None,
@@ -946,6 +962,8 @@ class TranslationOrchestrator:
                     "_batch_context_guidance": build_rolling_context_guidance(ledger, include_base_context=False),
                 }
 
+            if batch_started:
+                batch_started(offset, len(source_batch))
             batch_result, batch_warnings, provider_name = self._translate_ai_batch(
                 polisher=polisher,
                 batch_number=idx + 1,
@@ -1077,6 +1095,7 @@ class TranslationOrchestrator:
         context_guidance="",
         max_workers,
         batch_callback=None,
+        batch_started=None,
         base_segments: list[dict] | None = None,
         provider_type: str = "",
         is_canceled=None,
@@ -1105,13 +1124,16 @@ class TranslationOrchestrator:
                 translated_batch = batch_item[1]
                 max_tokens = batch_item[2]
                 speaker_batch = batch_item[3] if len(batch_item) > 3 else None
+                start_offset = sum(len(batches[i][0]) for i in range(idx))
+                if batch_started:
+                    batch_started(start_offset, len(source_batch))
                 future = executor.submit(
                     copy_context().run,
                     self._translate_ai_batch,
                     polisher=polisher,
                     batch_number=idx + 1,
                     total_batches=len(batches),
-                    start_offset=sum(len(batches[i][0]) for i in range(idx)),
+                    start_offset=start_offset,
                     total_cues=total_cues,
                     source_texts=source_batch,
                     translated_texts=translated_batch,

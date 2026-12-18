@@ -17,7 +17,7 @@ add_library(studio_edits SHARED IMPORTED)
 set_target_properties(studio_edits PROPERTIES IMPORTED_IMPLIB "${edit_object}" IMPORTED_LOCATION "${edit_object}")
 add_dependencies(studio_edits build_edits)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Concurrent Multimedia)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Concurrent Multimedia Network)
 # Qt 6.9+ ships QmlPrivate as its own package; 6.8 includes it in Qml.
 if(Qt6_VERSION VERSION_GREATER_EQUAL 6.9)
     find_package(Qt6 6.5 REQUIRED COMPONENTS QmlPrivate)
@@ -46,6 +46,8 @@ set(ui_files
         qml/components/ProjectHome.qml
         qml/theme/Theme.qml
         qml/components/ProjectBar.qml
+        qml/components/ProButton.qml
+        qml/components/ResourceButton.qml
         qml/components/ToolRail.qml
         qml/components/PreviewCanvas.qml
         qml/components/Inspector.qml
@@ -54,8 +56,11 @@ set(ui_files
         qml/components/ContextEditor.qml
         qml/components/LicenseDialog.qml
         qml/components/Jobs.qml
+        qml/components/OcrAreaDialog.qml
+        qml/components/ExportFolder.qml
         qml/components/Resources.qml
         qml/components/StartupSetup.qml
+        qml/components/TrainingConsent.qml
         qml/components/ApiFields.qml
         qml/components/Timeline.qml
 )
@@ -73,8 +78,8 @@ qt_add_qml_module(capcap_ui URI CapCap VERSION 1.0 QML_FILES ${ui_files} RESOURC
 if(WIN32)
     set_target_properties(capcap_ui PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
-target_link_libraries(capcap_ui PRIVATE Qt6::Quick Qt6::Concurrent Qt6::Multimedia studio_edits)
+target_link_libraries(capcap_ui PRIVATE Qt6::Quick Qt6::Network Qt6::Concurrent Qt6::Multimedia studio_edits)
 add_executable(check_projects EXCLUDE_FROM_ALL check_projects.cpp projects.cpp projects.h)
 target_compile_definitions(check_projects PRIVATE PROJECT_TEST MEDIA_BIN="${CMAKE_CURRENT_SOURCE_DIR}/../bin/ffmpeg/")
-target_link_libraries(check_projects PRIVATE Qt6::Gui Qt6::Concurrent studio_edits)
+target_link_libraries(check_projects PRIVATE Qt6::Gui Qt6::Network Qt6::Concurrent studio_edits)
 

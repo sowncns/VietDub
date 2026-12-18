@@ -31,7 +31,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredWidth: 190
             echoMode: TextInput.Password
-            placeholderText: "API key · chỉ phiên này"
+            enabled: !["save","delete"].includes(fields.jobs.vaultAction)
+            placeholderText: fields.jobs.savedKey ? "Đã lưu · nhập để thay" : "API key"
             text: fields.jobs.sessionKey
             onTextEdited: fields.jobs.sessionKey = text
         }
@@ -42,6 +43,31 @@ ColumnLayout {
         placeholderText: "Base URL tùy chọn"
         text: fields.jobs.customUrl
         onTextEdited: fields.jobs.customUrl = text
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Button {
+            objectName: "saveApiKey"
+            text: fields.jobs.savedKey ? "Cập nhật key" : "Lưu key trên máy"
+            enabled: !!fields.jobs.sessionKey.trim() && !fields.jobs.vaultAction
+            onClicked: fields.jobs.keyAction("save")
+        }
+        Button {
+            objectName: "deleteApiKey"
+            visible: fields.jobs.savedKey
+            enabled: !fields.jobs.vaultAction
+            text: "Xóa key"
+            onClicked: fields.jobs.keyAction("delete")
+        }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            color: Theme.muted
+            text: fields.jobs.vaultAction ? "Đang xử lý…" : fields.jobs.vaultMessage ||
+                (fields.jobs.sessionKey.trim() ? "Key mới chỉ dùng cho phiên này" :
+                 fields.jobs.savedKey ? "Tự dùng key đã lưu" : "Lưu trong kho khóa hệ điều hành")
+        }
     }
     RowLayout {
         Button {

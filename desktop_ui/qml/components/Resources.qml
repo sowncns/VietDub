@@ -569,6 +569,11 @@ Dialog {
                 font.pixelSize: 11
             }
             Button {
+                objectName: "privacySettings"
+                text: "Quyền riêng tư · " + (downloadDialog.host.trainingConsent.sharingAllowed ? "Cho phép chia sẻ" : "Không chia sẻ")
+                onClicked: downloadDialog.host.trainingConsent.open()
+            }
+            Button {
                 visible: downloadDialog.running
                 text: "Hủy tải"
                 onClicked: downloadDialog.cancel()

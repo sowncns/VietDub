@@ -99,7 +99,17 @@ ApplicationWindow {
     property alias resources: resourcesDialog
     Pipeline { id: workflow; jobs: jobsDialog }
     Jobs { id: jobsDialog; host: ApplicationWindow.window; flow: workflow }
-    StartupSetup { id: setup; host: app }
+    property alias trainingConsent: consent
+    TrainingConsent {
+        id: consent
+        onSharingAllowedChanged: if (!sharingAllowed && app.store) app.store.stopSharing()
+    }
+    Connections {
+        target: app.store
+        ignoreUnknownSignals: true
+        function onSharingStatus(message) { jobsDialog.logLine(message) }
+    }
+    StartupSetup { id: setup; host: app; onClosed: consent.askOnce() }
     Component.onCompleted: if (store) setup.begin()
     Resources { id: resourcesDialog; host: ApplicationWindow.window }
     function openResources() {
@@ -138,7 +148,9 @@ ApplicationWindow {
     }
     ContextEditor { id: contextEditor; app: ApplicationWindow.window }
     readonly property var currentLayer: chosen >= 0 && chosen < layerList.count ? layerList.get(chosen) : null
-    readonly property bool typing: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+    // Read-only text such as the log can hold focus but is not typing.
+    readonly property bool typing: (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit)
+        && !activeFocusItem.readOnly
     readonly property var kinds: ["Phụ đề", "Làm mờ", "Mặt nạ", "Logo", "Văn bản"]
     // Match app.layers.follow_subtitles.merge_subtitle_windows in milliseconds.
     readonly property var subtitleWindows: {
@@ -179,9 +191,20 @@ ApplicationWindow {
         if (enabled) previewPlayer.seek(subtitleWindows[0].begin)
         else if (currentLayer) previewPlayer.seek(currentLayer.begin)
     }
+    function speakerFields(row, speaker) {
+        return row.speaker === speaker ? {speaker:speaker} :
+            {speaker:speaker,listener:"",relationship:"",roleSuggestion:"",dialogueConfirmed:false}
+    }
+    function setDialogue(values) {
+        if (!currentLayer || currentLayer.locked || lockedTrack(trackOf(currentLayer))) return
+        layerList.set(chosen,values)
+        persist()
+    }
     function defaults(row) {
         return Object.assign({bold:true,outline:true,backdrop:false,pixelate:false,follow:false,coverSubtitles:false,original:"",
-            subtitleTrack:1,language:"",memoryKey:"",sourceType:"",speaker:"",locked:false,originalBegin:row.begin,originalEnd:row.finish},row)
+            translationRun:"",translationIndex:-1,apiMode:false,
+            translationSource:"",translationStyleId:"",draftCaption:"",shareEligible:false,
+            subtitleTrack:1,language:"",memoryKey:"",sourceType:"",speaker:"",listener:"",relationship:"",dialogueConfirmed:false,roleSuggestion:"",locked:false,originalBegin:row.begin,originalEnd:row.finish},row)
     }
     function restoreLayers(rows) {
         chosen = -1
@@ -264,7 +287,7 @@ ApplicationWindow {
                 r.finish += offset
             } else if (action==="style" && selected?.kind===0) {
                 for (const key of ["px","py","pw","ph","bold","outline","backdrop","size","tint"]) r[key]=selected[key]
-            } else if (action==="speaker" && selected?.kind===0) r.speaker=selected.speaker
+            } else if (action==="speaker" && selected?.kind===0) Object.assign(r,speakerFields(r,selected.speaker))
             else if (action==="restore" && r.original) r.caption=r.original
             else continue
             changed = true
@@ -277,6 +300,7 @@ ApplicationWindow {
         if (!r || r.kind!==0 || r.locked) return
         r.memoryKey = ""
         r.sourceType = "edited"
+        r.roleSuggestion = ""
         if (split) {
             const cut = previewPlayer.position
             if (cut<=r.begin || cut>=r.finish || cursor<=0 || cursor>=r.caption.length) return
@@ -292,6 +316,8 @@ ApplicationWindow {
         } else {
             const next = rows.filter(c=>c.kind===0 && trackOf(c)===trackOf(r) && c.begin>r.begin).sort((a,b)=>a.begin-b.begin)[0]
             if (!next || next.locked) return
+            if (next.speaker !== r.speaker || next.listener !== r.listener || next.relationship !== r.relationship)
+                Object.assign(r,{listener:"",relationship:"",dialogueConfirmed:false})
             r.original = (r.original||r.caption)+" "+(next.original||next.caption)
             r.caption += " "+next.caption
             r.originalEnd=r.finish=Math.max(r.finish,next.finish)

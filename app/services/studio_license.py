@@ -82,7 +82,7 @@ def check(key=None):
     elif state:
         credentials = state["credentials"]
     else:
-        return {"active": False, "message": "Bản miễn phí. Nhập key để xuất video."}
+        return {"active": False, "message": "Bản miễn phí · Xuất video tối đa 10 phút. Nhập key để nâng cấp PRO."}
     offline = False
     try:
         reply = request("/v1/licenses/" + ("activate" if key else "status"), credentials)

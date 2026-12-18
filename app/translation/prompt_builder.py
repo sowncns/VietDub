@@ -90,6 +90,7 @@ def build_translation_messages(
         speaker_instruction = (
             "\n\n### Speaker Tags Instruction:\n"
             "Input cues contain speaker tags like [SPEAKER_00] or [SPEAKER_01]. "
+            "In [A → B | relation], A speaks to B. Respect this direction and the pair’s address rules. "
             "Use them strictly to track who is speaking and maintain consistent address forms (xưng hô). "
             "In your output, you MUST return ONLY 'N. translated text' WITHOUT the speaker tags."
         )

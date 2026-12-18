@@ -3,6 +3,9 @@
 #include <QVariant>
 #include <QUrl>
 #include <QProcess>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QPointer>
 
 class Projects : public QObject {
     Q_OBJECT
@@ -25,6 +28,10 @@ public:
     Q_INVOKABLE bool saveContext(QVariantMap workspace);
     Q_INVOKABLE void run(QString task, QVariantMap options, QUrl input);
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void stopSharing();
+    Q_INVOKABLE void apiKeyAction(int requestId, QVariantMap options);
+    Q_SIGNAL void apiKeyFinished(int requestId, bool ok, bool saved);
+    Q_SIGNAL void sharingStatus(QString message);
     Q_INVOKABLE QUrl localFileUrl(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE void reveal(QUrl file);
     Q_INVOKABLE QStringList voices() const;
@@ -40,6 +47,11 @@ signals:
     void progress(QString message);
     void resourceProgress(QVariantMap progress);
 private:
+    QNetworkAccessManager trainingNetwork;
+    QPointer<QNetworkReply> upload;
+    QList<QByteArray> uploadQueue;
+    quint64 sharingRevision = 0;
+    void sendNextBatch();
     QVariantMap catalog, devices;
     bool pending = false;
     QProcess *worker = nullptr;

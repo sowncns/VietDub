@@ -15,7 +15,7 @@ def store(monkeypatch):
     return records
 
 
-def test_free_blocks_video_outputs(store,tmp_path):
+def test_free_blocks_unknown_duration_and_pro_tools(store,tmp_path):
     for task in ("export","draft","split","mux","join"):
         assert worker.run_task(dict(task=task,options={}),tmp_path)["licenseRequired"]
 
@@ -70,8 +70,48 @@ def test_local_server_export(store,monkeypatch,tmp_path):
         assert not lic.check()["active"]
         assert lic.check(key)["active"]
         admin("revoke",id=issue["id"])
+        folder = tmp_path / "Thư mục xuất #1"
+        folder.mkdir()
+        job["options"]["exportFolder"] = folder.as_uri()
+        exported = Path(worker.run(job,tmp_path)["path"])
+        assert exported.parent == folder and exported.stat().st_size > 0
+        job["clips"] = [{"start": 0, "end": 600001}]
         assert worker.run(job,tmp_path)["licenseRequired"]
         assert not lic.check()["active"]
     finally:
         process.terminate()
         process.wait()
+
+
+@pytest.mark.parametrize("length", [599999, 600000, 600001])
+@pytest.mark.parametrize("edited", [True, False])
+def test_export_limit(store, monkeypatch, tmp_path, length, edited):
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "device_settings", lambda: (None, "cpu"))
+    monkeypatch.setattr(worker, "prepare_fonts", lambda work: None)
+    monkeypatch.setattr(worker, "render", lambda job, work, target, **kw: target.write_bytes(b"video"))
+    monkeypatch.setattr(subprocess, "check_output", lambda cmd: '{"format":{"duration":"%.3f"}}' % (length / 1000))
+    clips = [{"start": 30000, "end": 330000}, {"start": 0, "end": length - 300000}] if edited else []
+    job = dict(task="export", video="test.mp4", options={"duration": 1}, layers=[], clips=clips)
+    result = worker.run(job, tmp_path)
+    if length > 600000:
+        assert result["licenseRequired"] and "10 phút" in result["error"]
+        monkeypatch.setattr(lic, "handle", lambda *args: {"active": True})
+        result = worker.run(job, tmp_path)
+    assert Path(result["path"]).is_file()
+
+
+def test_video_export_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    folder = tmp_path / "Video đã dịch #1"
+    folder.mkdir()
+    job = dict(task="export", video="clip.mp4", options={"exportFolder": folder.as_uri(), "runId": "test"})
+    first = worker.output_path(job, "04-video.mp4")
+    assert first.parent == folder
+    first.touch()
+    assert worker.output_path(job, "04-video.mp4") != first
+    job["options"]["exportFolder"] = (folder / "missing").as_uri()
+    with pytest.raises(ValueError, match="thư mục"):
+        worker.output_path(job, "04-video.mp4")
+    job["options"]["exportFolder"] = ""
+    assert worker.output_path(job, "04-video.mp4").parent == tmp_path / "output" / "Studio"

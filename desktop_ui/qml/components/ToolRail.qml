@@ -29,8 +29,13 @@ Row {
             ToolTip.delay: 450
             ToolTip.text: text + "  Alt+" + (index + 1)
             background: Rectangle {
-                color: tab.hovered || tab.active ? "#2a3039" : "transparent"
-                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: Theme.accent; visible: tab.active }
+                color: "transparent"
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 3
+                    radius: 8
+                    color: tab.active ? Theme.accentSoft : tab.hovered ? Theme.panelRaised : "transparent"
+                }
             }
             contentItem: Column {
                 spacing: 2

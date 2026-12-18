@@ -21,12 +21,12 @@ Dialog {
     readonly property var names: ["Nhập SRT","Quét chữ OCR","Giọng nói (STT)","Dịch phụ đề","Tạo giọng đọc","Xuất SRT","Xuất video","OCR + STT","Tìm vùng phụ đề","Xuất SRT gốc","Rút gọn phụ đề","Phân tích ngữ cảnh","Tóm tắt video","Gợi ý mở đầu","Kịch bản recap","Đánh giá kết quả","Xem thử 5 giây","Xuất khung hình","Tách âm gốc","Xuất bản phối","Xuất từng đoạn","Nối video","Thay âm thanh","Bản nháp CapCut","Phân vai thoại","Thêm giọng mẫu","Nhận diện xuyên tập","Từ điển phát âm"]
     readonly property var groups: [
         {name:"Tư liệu", items:["import","frame","audio","mux","join","split"]},
-        {name:"Nhận dạng", items:["ocr","stt","hybrid"], advanced:["region","speakers","review"]},
+        {name:"Nhận dạng", items:["ocr","stt"], advanced:["region","speakers","review"]},
         {name:"Dịch và nội dung", items:["translate","shorten","context","summary","hooks","recap"]},
         {name:"Giọng đọc", items:["voice","dictionary","identity","clone","mixdown","preview"]},
         {name:"Xuất tệp", items:["export","original","srt","draft"]}
     ]
-    readonly property int groupIndex: groups.findIndex(g=>g.items.includes(task) || g.advanced?.includes(task))
+    readonly property int groupIndex: groups.findIndex(g=>g.items.includes(task === "hybrid" ? "ocr" : task) || g.advanced?.includes(task))
     readonly property var group: groups[groupIndex]
     property bool expanded: false
     readonly property var menuItems: (group?.items || []).concat(expanded ? group?.advanced || [] : [])
@@ -43,7 +43,17 @@ Dialog {
     property alias recognizerNames: recognizer.model
     property alias recognizerIndex: recognizer.currentIndex
     property alias qualityIndex: qualityBox.currentIndex
-    property alias regionIndex: regionBox.currentIndex
+    readonly property int regionIndex: host.workspace.ocrRegion === "custom" && host.workspace.ocrRect?.length === 4
+        ? 3 : host.workspace.ocrRegion ?? Math.min(2,jobSettings.region)
+    function selectRegion(index) {
+        if (index === 3) { areaDialog.open(); return }
+        const ws = Object.assign({},host.workspace,{ocrRegion:index})
+        if (host.store.saveContext(ws)) {
+            host.workspace = ws
+            jobSettings.region = index
+        }
+    }
+    OcrAreaDialog { id: areaDialog; host: jobs.host }
     property alias regions: regionBox.model
     readonly property var providerIds: ["","","openai","google_ai_studio","ollama","browser_ai","deepseek","claude","openai_api"]
     readonly property var providerLabels: ["Google Translate","AI theo cấu hình VietDub Studio","OpenAI tương thích","Gemini","Ollama","Browser AI","DeepSeek","Claude","OpenAI"]
@@ -56,8 +66,8 @@ Dialog {
     readonly property string providerId: providerIds[selectedProvider] || ""
     readonly property bool preset: !!presetModels[providerId]
     readonly property bool customProvider: !!providerId && !preset && providerId !== "browser_ai"
-    readonly property bool keyReady: preset ? (!!sessionKey.trim() && !!chosenModel)
-        : (!customProvider || (!!chosenModel && (!!sessionKey.trim() || providerId === "ollama")))
+    readonly property bool keyReady: preset ? (hasApiKey && !!chosenModel)
+        : (!customProvider || (!!chosenModel && (hasApiKey || providerId === "ollama")))
     readonly property string serviceLabel: providerLabels[selectedProvider] || ""
     function switchProvider(i) {
         if (i !== selectedProvider) {
@@ -88,15 +98,39 @@ Dialog {
     property string checkMessage: ""
     property bool checkPassed: false
     property string sessionKey: ""
+    property bool savedKey: false
+    property int vaultRequest: 0
+    property string vaultAction: ""
+    property string vaultMessage: ""
+    readonly property bool hasApiKey: !!sessionKey.trim() || savedKey
+    function refreshVault() {
+        ++vaultRequest
+        savedKey = false
+        vaultAction = ""
+        vaultMessage = ""
+        vaultTimer.restart()
+    }
+    Timer {
+        id: vaultTimer
+        interval: 350
+        onTriggered: if (jobs.testable) jobs.keyAction("status")
+    }
+    function keyAction(action) {
+        vaultTimer.stop()
+        vaultAction = action
+        vaultMessage = ""
+        host.store.apiKeyAction(++vaultRequest, {action:action, provider:providerId,
+            base:preset ? "" : customUrl.trim(), key:action === "save" ? sessionKey.trim() : ""})
+    }
     property string customModel: ""
     property string customUrl: ""
     property int modelIndex: 0
-    onSessionKeyChanged: checkMessage = ""
-    onCustomUrlChanged: { sessionKey = ""; checkMessage = "" }
+    onSessionKeyChanged: { checkMessage = ""; vaultMessage = "" }
+    onCustomUrlChanged: { sessionKey = ""; checkMessage = ""; refreshVault() }
     readonly property string chosenModel: preset ? (presetModels[providerId][modelIndex] || "") : customModel.trim()
     readonly property bool testable: preset || [2,4].includes(selectedProvider)
     onChosenModelChanged: checkMessage = ""
-    onSelectedProviderChanged: checkMessage = ""
+    onSelectedProviderChanged: { checkMessage = ""; refreshVault() }
     function saveStyle() {
         if (!host?.project || !host.store || (styleText === (host.workspace.translationStyle || "") &&
                 stylePreset === (host.workspace.translationPreset || "general_default"))) return true
@@ -108,14 +142,14 @@ Dialog {
     function checkConnection() {
         if (!testable || running || checking || !host.store) return
         checkPassed = false
-        if (!chosenModel || (!sessionKey.trim() && providerId !== "ollama")) {
+        if (!chosenModel || (!hasApiKey && providerId !== "ollama")) {
             checkMessage = "Chọn model và nhập API key trước."
             return
         }
         checking = true
         running = true
         checkMessage = "Đang kiểm tra…"
-        host.store.run("check_api",{provider:providerId,model:chosenModel,key:sessionKey.trim(),
+        host.store.run("check_api",{provider:providerId,model:chosenModel,key:sessionKey.trim(),useSavedKey:savedKey && !sessionKey.trim(),
             base:preset ? "" : customUrl.trim()},"")
     }
     required property var flow
@@ -189,6 +223,8 @@ Dialog {
     property string task: "export"
     property bool running: false
     property int exportPercent: -1
+    property string translationStatus: ""
+    readonly property string translationProgress: translationStatus + " · " + elapsed + " giây"
     readonly property bool exporting: running && task === "export" && !checking
     property string message: ""
     property var response: ({})
@@ -204,12 +240,14 @@ Dialog {
         nameFilters: ["Âm thanh (*.mp3 *.wav *.flac *.ogg *.m4a *.aac)"]
         onAccepted: jobs.musicFile = selectedFile
     }
+    property alias exportFolder: jobSettings.exportFolder
     property bool stopping: false
     readonly property var codes: ["auto","zh","en","vi","ja","ko"]
     readonly property var languages: ["Tự nhận diện ngôn ngữ","Tiếng Trung","Tiếng Anh","Tiếng Việt","Tiếng Nhật","Tiếng Hàn"]
     Settings {
         id: jobSettings
         category: "StudioJobs"
+        property string exportFolder: ""
         property int preferredAiDevice: 0
         property alias src: sourceBox.currentIndex
         property alias dst: targetBox.currentIndex
@@ -222,11 +260,15 @@ Dialog {
         property alias sttModel: recognizer.currentIndex
         property alias smartOCR: smartBox.checked
         property alias quality: qualityBox.currentIndex
-        property alias region: regionBox.currentIndex
+        property int region: 0
         property alias speed: speedBox.value
         property alias syncMode: syncBox.currentIndex
     }
     function showTask(key) {
+        if (key === "hybrid") {
+            key = "ocr"
+            useSpeech.checked = true
+        }
         host.playerView.pause()
         sample.stop()
         const oldGroup = groupIndex
@@ -287,6 +329,7 @@ Dialog {
         startedAt = Date.now()
         elapsed = 0
         exportPercent = -1
+        translationStatus = ""
         const requestTask = previewOnly ? "preview" : combinedScan ? "hybrid" : task
         const modelLabel = ["stt","hybrid"].includes(requestTask) ? " · " + recognizer.currentText : ""
         logLine("Bắt đầu · " + names[tasks.indexOf(requestTask)] + modelLabel)
@@ -306,11 +349,14 @@ Dialog {
             }
         }
         host.store.run(requestTask,{series:series.text.trim(),runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
+            dialogueRoles:requestTask === "context" && rolesBox.checked,
+            exportFolder:requestTask === "export" ? exportFolder : "",
             filterLogo:logoBox.checked,smartOCR:smartBox.checked,
             ocrQuality:["fast","balanced","standard","adaptive"][qualityBox.currentIndex],
             rescan:!flow.active && (task === "stt" ? rescanSpeech.checked : rescanBox.checked),
-            region:["bottom","top","full"][regionBox.currentIndex],ai:selectedProvider!==0,
+            region:["bottom","top","full","custom"][regionIndex],ocrRect:regionIndex===3 ? host.workspace.ocrRect : [],ai:selectedProvider!==0,
             provider:jobs.analysis || task==="translate" ? jobs.providerId : "",
+            useSavedKey:(jobs.analysis || task==="translate") && savedKey && !sessionKey.trim(),
             key:jobs.analysis || task==="translate" ? sessionKey.trim() : "",model:chosenModel,base:preset ? "" : customUrl.trim(),style:task==="translate" ? styleText.trim() : "",
             seconds:(secondsBox.currentIndex+1)*60,duration:host.playerView.duration,position:host.playerView.position,
             originalVolume:flow.active && flow.includeVoice ? flow.sourceVolume : original.value,musicVolume:music.value,voiceVolume:flow.active ? 1 : dub.value,
@@ -346,6 +392,24 @@ Dialog {
             if (changes.length && host.memory.write(changes)) logLine("Đã ghi nhớ " + changes.length + " bản dịch AI")
         }
     }
+    function applySuggestions() {
+        const rows = host.savedLayers.slice()
+        const track = response.sourceTrack
+        if (host.lockedTrack(track)) { message = "Dòng phụ đề đang khóa."; return }
+        const ids = rows.map((r,i)=>i).filter(i=>rows[i].kind===0 && rows[i].shown && host.trackOf(rows[i])===track)
+            .sort((a,b)=>rows[a].begin-rows[b].begin)
+        let first = -1
+        for (const item of response.suggestions) {
+            const i = ids[item.index], r = rows[i]
+            if (!r || r.locked || r.dialogueConfirmed || r.caption !== item.caption ||
+                r.begin !== item.begin || r.finish !== item.finish || (r.speaker || "") !== item.previousSpeaker) continue
+            const suggestion = JSON.stringify({speaker:item.speaker,listener:item.listener,relationship:item.relationship})
+            rows[i] = Object.assign({},r,{roleSuggestion:suggestion})
+            if (first < 0) first = i
+        }
+        if (first < 0) { message = "Phụ đề đã thay đổi. Hãy phân tích lại."; return }
+        if (host.commitLayers(rows)) { close(); host.choose(first,true) }
+    }
     function applyCues(automatic = false) {
         const rows = host.savedLayers.slice()
         if (task==="translate" || task==="shorten" || task==="speakers") {
@@ -366,13 +430,16 @@ Dialog {
                     const level = host.subtitleIds.length
                     const y = level <= slotsBelow ? r.py+level*step : Math.max(0,r.py-(level-Math.max(0,slotsBelow))*step)
                     rows.push(Object.assign({},r,{subtitleTrack:next,language:response.language || codes[targetBox.currentIndex+1],
-                        original:r.caption,caption:response.cues[i].text,sourceType:"translation",locked:false,
+                        original:response.cues[i].sourceCaption || r.caption,caption:response.cues[i].text,sourceType:"translation",locked:false,
+                        translationRun:response.translationRun || "",translationIndex:i,apiMode:!!response.cues[i].apiMode,
+                        draftCaption:response.cues[i].text,translationStyleId:response.translationPreset || "",
+                        translationSource:response.sourceLanguage || "",shareEligible:!!response.shareEligible && host.trainingConsent.sharingAllowed,
                         py:y,memoryKey:response.cues[i].memoryKey || ""}))
                     return
                 }
                 if (r.locked || host.lockedTrack(source)) return
                 if (task==="speakers") {
-                    rows[index] = Object.assign({},r,{speaker:response.cues[i].speaker || r.speaker || ""})
+                    rows[index] = Object.assign({},r,host.speakerFields(r,response.cues[i].speaker || r.speaker || ""))
                     return
                 }
                 rows[index] = Object.assign({}, r,{original:r.original||r.caption,caption:response.cues[i].text,
@@ -410,13 +477,37 @@ Dialog {
     Connections {
         target: jobs.host.store
         ignoreUnknownSignals: true
+        function onApiKeyFinished(requestId, ok, saved) {
+            if (requestId !== jobs.vaultRequest) return
+            const action = jobs.vaultAction
+            jobs.vaultAction = ""
+            if (!ok) {
+                jobs.vaultMessage = "Không mở được kho khóa. Bạn vẫn có thể nhập key cho phiên này."
+                return
+            }
+            jobs.savedKey = saved
+            if (action !== "status") {
+                jobs.sessionKey = ""
+                jobs.checkMessage = ""
+                jobs.vaultMessage = saved ? "Đã lưu trên máy này" : "Đã xóa key đã lưu"
+            }
+        }
         function onMetrics(message) { if (jobs.running) jobs.metricsText = message }
         function onProgress(message) {
             if (!jobs.running) return
             jobs.message = message
-            const match = /(?:^|\s)(\d{1,3})(?:\.\d+)?%/.exec(message)
-            if (match && Number(match[1]) <= 100) jobs.exportPercent = Number(match[1])
-            jobs.logLine(message, true)
+            if (jobs.task === "translate") {
+                if (message === "Đang phân tích ngữ cảnh trước khi dịch") jobs.translationStatus = message
+                const counts = /^(?:Đang dịch câu .* · )?Đã dịch (\d+)\/(\d+) câu/.exec(message)
+                if (counts && Number(counts[2]) > 0) {
+                    jobs.translationStatus = message
+                    jobs.exportPercent = Math.floor(100 * Number(counts[1]) / Number(counts[2]))
+                }
+            } else {
+                const match = /(?:^|\s)(\d{1,3})(?:\.\d+)?%/.exec(message)
+                if (match && Number(match[1]) <= 100) jobs.exportPercent = Number(match[1])
+            }
+            jobs.logLine(message, jobs.task !== "translate")
         }
         function onCompleted(data) {
             if (!jobs.running) return
@@ -566,6 +657,8 @@ Dialog {
                 readonly property var owner: jobs
                 enabled: !jobs.running
                 width: options.availableWidth - 12
+                Label { visible: jobs.task === "export"; text: "Nơi lưu video"; font.bold: true }
+                ExportFolder { visible: fields.owner.task === "export"; jobs: fields.owner }
                 ColumnLayout {
                     visible: jobs.task === "dictionary"
                     Layout.fillWidth: true
@@ -647,7 +740,18 @@ Dialog {
                     }
                 }
                 CheckBox { id: rescanSpeech; visible: jobs.task === "stt"; text: "Nhận dạng lại từ đầu" }
-                ComboBox { id: regionBox; Layout.fillWidth: true; visible: jobs.task==="ocr" || jobs.task==="hybrid"; model: ["Phía dưới","Phía trên","Toàn khung hình"] }
+                RowLayout {
+                    visible: jobs.task==="ocr" || jobs.task==="hybrid"
+                    Layout.fillWidth: true
+                    ComboBox {
+                        id: regionBox
+                        Layout.fillWidth: true
+                        model: ["Phía dưới","Phía trên","Toàn khung hình","Tùy chọn"]
+                        currentIndex: jobs.regionIndex
+                        onActivated: index => { jobs.selectRegion(index); currentIndex = Qt.binding(() => jobs.regionIndex) }
+                    }
+                    Button { text: jobs.regionIndex===3 ? "Chỉnh vùng" : "Chọn vùng trên video"; onClicked: areaDialog.open() }
+                }
                 RowLayout {
                     visible: ["ocr","stt","hybrid"].includes(jobs.task)
                     CheckBox {
@@ -666,6 +770,20 @@ Dialog {
                         onActivated: if (jobs.task === "ocr") useSpeech.checked = true
                     }
                     CheckBox { id: diarize; visible: jobs.task==="stt"; text: "Phân vai · Nemotron" }
+                }
+                CheckBox {
+                    id: rolesBox
+                    objectName: "dialogueRoles"
+                    visible: jobs.task === "context"
+                    text: "Gợi ý người nói, người nghe và quan hệ từng câu"
+                    onToggled: { jobs.response = {}; jobs.message = "" }
+                }
+                Label {
+                    visible: rolesBox.visible && rolesBox.checked
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Theme.muted
+                    text: "Dùng phụ đề gốc và hồ sơ nhân vật của dự án. Thêm ít nhất hai nhân vật hoặc phân vai trước. Chỉ dùng gợi ý sau khi bạn xác nhận."
                 }
                 ComboBox {
                     id: provider
@@ -767,6 +885,13 @@ Dialog {
                     ComboBox { id: compression; Layout.fillWidth: true; model: ["Cân bằng","Nét cao","Tệp nhỏ"] }
                     ComboBox { id: encoder; Layout.fillWidth: true; model: jobs.hardware.nvenc ? ["CPU · x264","NVIDIA · NVENC"] : ["CPU · x264"] }
                 }
+                Label {
+                    visible: jobs.task === "export" && !jobs.host.license.active
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Theme.muted
+                    text: "Miễn phí đến 10 phút sau khi cắt. Video dài hơn cần PRO."
+                }
                 Button {
                     visible: jobs.task==="export" && !flow.active
                     enabled: !jobs.running
@@ -834,16 +959,21 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                model: jobs.task==="export" ? jobs.finished.concat(jobs.queue.map(p=>p.name)) : (jobs.response.cues || [])
+                model: jobs.task==="export" ? jobs.finished.concat(jobs.queue.map(p=>p.name)) : (jobs.response.suggestions || jobs.response.cues || [])
                 delegate: Label {
                     width: ListView.view.width
                     wrapMode: Text.WrapAnywhere
                     padding: 5
-                    text: typeof modelData==="string" ? modelData : (index+1)+"    "+modelData.text
+                    textFormat: Text.PlainText
+                    text: typeof modelData==="string" ? modelData : jobs.response.suggestions
+                        ? (modelData.index+1)+"   "+(jobs.host.workspace.profiles?.[modelData.speaker]?.name || modelData.speaker)
+                          +" → "+(jobs.host.workspace.profiles?.[modelData.listener]?.name || modelData.listener)
+                          +"   "+modelData.relationship+"\n"+modelData.caption
+                        : (index+1)+"    "+modelData.text
                 }
                 ScrollBar.vertical: ScrollBar {}
             }
-            Label { Layout.fillWidth: true; text: jobs.message; font.pixelSize: jobs.exporting ? 17 : 14; font.bold: jobs.exporting; color: jobs.response.error ? "#ff9999" : Theme.text; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
+            Label { Layout.fillWidth: true; text: jobs.running && jobs.task === "translate" && jobs.translationStatus ? jobs.translationProgress : jobs.message; font.pixelSize: jobs.exporting ? 17 : 14; font.bold: jobs.exporting; color: jobs.response.error ? "#ff9999" : Theme.text; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
             ProgressBar {
                 Layout.fillWidth: true
                 Layout.preferredHeight: jobs.exporting ? 14 : 7
@@ -897,12 +1027,13 @@ Dialog {
                 }
                 Button { visible: !!jobs.response.url && jobs.response._task==="preview"; text: "Phát thử"; onClicked: Qt.openUrlExternally(jobs.response.url) }
                 Button { visible: !!jobs.response.url; text: "Mở thư mục"; onClicked: jobs.host.store.reveal(jobs.response.url) }
+                Button { visible: !!jobs.response.suggestions?.length; text: "Xem trên phụ đề"; onClicked: jobs.applySuggestions() }
                 Button { visible: !!jobs.response.cues; text: ["translate","shorten","speakers"].includes(jobs.task) ? "Áp dụng" : "Thêm vào phụ đề"; onClicked: jobs.applyCues() }
                 Item { Layout.fillWidth: true }
                 Button {
                     visible: !jobs.running
                     enabled: (!provider.visible || jobs.keyReady) && (jobs.task!=="clone" || (!!voiceLabel.text.trim() && !!transcript.text.trim()))
-                    text: jobs.task==="dictionary" ? "Lưu từ điển" : jobs.combinedScan ? "Quét OCR + STT" : jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
+                    text: jobs.task==="context" && rolesBox.checked ? "Phân tích từng câu" : jobs.task==="dictionary" ? "Lưu từ điển" : jobs.combinedScan ? "Quét OCR + STT" : jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
                     highlighted: true
                     onClicked: {
                         jobs.stopping=false
