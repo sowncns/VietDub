@@ -147,7 +147,16 @@ Dialog {
     property string metricsText: ""
     property string historyText: ""
     property string lastLine: ""
-    onHistoryTextChanged: if (!historyText) lastLine = ""
+    onHistoryTextChanged: if (!historyText) { lastLine = ""; lastStart = 0; lastKey = "" }
+    // Start of the newest line in historyText and its shape with digits removed.
+    // Repeated progress lines of the same shape replace each other.
+    property int lastStart: 0
+    property string lastKey: ""
+    readonly property int historyLimit: 100000
+    // Log views show only the tail; relaying out the whole log on every line
+    // blocks the UI during long jobs. Copy still uses historyText.
+    readonly property string historyTail: historyText.length <= 12000 ? historyText
+        : "…\n" + historyText.slice(historyText.indexOf("\n", historyText.length - 12000) + 1)
     property double startedAt: 0
     property int elapsed: 0
     readonly property string statusText: (names[tasks.indexOf(task)] || task)
@@ -162,11 +171,20 @@ Dialog {
         if (running) { startedAt = Date.now(); metricsText = "" }
         else if (host.minimizedJob && !host.logVisible) host.restoreJob()
     }
-    function logLine(line) {
+    function logLine(line, progress) {
         const key = sessionKey.trim()
         const clean = key ? String(line).split(key).join("***") : String(line)
+        const shape = progress ? clean.replace(/\d+([.,]\d+)?/g, "#") : ""
         lastLine = Qt.formatTime(new Date(), "HH:mm:ss") + "   " + clean
-        historyText += lastLine + "\n"
+        let text = historyText
+        if (shape && shape === lastKey && lastStart <= text.length) text = text.slice(0, lastStart)
+        if (text.length > historyLimit) {
+            const cut = text.indexOf("\n", text.length - historyLimit * 3 / 4)
+            text = "…\n" + text.slice(cut + 1)
+        }
+        lastStart = text.length
+        lastKey = shape
+        historyText = text + lastLine + "\n"
     }
     property string task: "export"
     property bool running: false
@@ -398,7 +416,7 @@ Dialog {
             jobs.message = message
             const match = /(?:^|\s)(\d{1,3})(?:\.\d+)?%/.exec(message)
             if (match && Number(match[1]) <= 100) jobs.exportPercent = Number(match[1])
-            jobs.logLine(message)
+            jobs.logLine(message, true)
         }
         function onCompleted(data) {
             if (!jobs.running) return

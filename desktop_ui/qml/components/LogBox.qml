@@ -9,6 +9,7 @@ Rectangle {
     color: "#0e121b"
     radius: 9
     border.color: Theme.border
+    TextEdit { id: full; visible: false; textFormat: TextEdit.PlainText }
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 10
@@ -17,7 +18,7 @@ Rectangle {
             Layout.fillHeight: false
             Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 4; color: box.jobs.running ? Theme.success : Theme.muted }
             Label { text: box.jobs.running ? box.jobs.statusText : "Nhật ký xử lý"; elide: Text.ElideRight; font.bold: true; Layout.fillWidth: true }
-            Button { flat: true; text: "Sao chép"; enabled: !!output.length; onClicked: { output.selectAll(); output.copy(); output.deselect() } }
+            Button { flat: true; text: "Sao chép"; enabled: !!output.length; onClicked: { full.text = box.jobs.historyText; full.selectAll(); full.copy(); full.text = "" } }
             Button { flat: true; text: "Xóa"; enabled: !box.jobs.running && !!output.length; onClicked: box.jobs.historyText = "" }
         }
         Label {
@@ -34,7 +35,7 @@ Rectangle {
             TextArea {
                 id: output
                 objectName: "logOutput"
-                text: box.visible ? box.jobs.historyText : ""
+                text: box.visible ? box.jobs.historyTail : ""
                 placeholderTextColor: Theme.muted
                 placeholderText: "Thông báo và kết quả từng bước sẽ hiện ở đây."
                 textFormat: TextEdit.PlainText
