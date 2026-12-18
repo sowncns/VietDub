@@ -105,6 +105,16 @@ with TemporaryDirectory() as root:
     engine.addImportPath(root)
     engine.loadFromModule("CapCap", "Main")
     window = engine.rootObjects()[0]
+    mode = window.findChild(QObject, "performanceMode")
+    assert mode and mode.property("count") == 5
+    from PySide6.QtCore import QSettings
+    previous = mode.property("currentIndex")
+    for selection in (4, previous):
+        mode.setProperty("currentIndex", selection)
+        mode.activated.emit(selection)
+        QTest.qWait(650)
+        assert int(QSettings().value("Performance/mode", 0)) == selection
+    print("Performance settings OK")
     window.requestActivate()
     for width, height in [(1040, 600), (1280, 720), (1920, 1080)]:
         window.resize(width, height)

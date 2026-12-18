@@ -200,14 +200,27 @@ ApplicationWindow {
     }
     property var undoLayers: []
     property var redoLayers: []
-    function rememberLayers(edit = null, voicePath = "") {
-        undoLayers = undoLayers.slice(-29).concat([{rows:savedLayers,edit:edit,voicePath:voicePath}])
+    function layerDelta(from, to, edit, voicePath) {
+        let first = 0, last = 0
+        const count = Math.min(from.length, to.length)
+        function same(a,b) {
+            if (a === b) return true
+            for (const k in a) if (a[k] !== b[k]) return false
+            for (const k in b) if (!(k in a)) return false
+            return true
+        }
+        while (first < count && same(from[first],to[first])) ++first
+        while (last < count-first && same(from[from.length-last-1],to[to.length-last-1])) ++last
+        return {first:first, last:last, rows:to.slice(first,to.length-last), edit:edit, voicePath:voicePath}
+    }
+    function rememberLayers(rows, edit = null, voicePath = "") {
+        undoLayers = undoLayers.slice(-29).concat([layerDelta(rows,savedLayers,edit,voicePath)])
         redoLayers = []
     }
     function commitLayers(rows) {
         if (!preservesLocks(rows)) return false
         if (store && !store.saveLayers(rows)) return false
-        rememberLayers()
+        rememberLayers(rows)
         savedLayers = rows
         restoreLayers(rows)
         return true
@@ -216,9 +229,9 @@ ApplicationWindow {
         const stack = back ? undoLayers : redoLayers
         if (!stack.length) return
         const entry = stack[stack.length-1]
-        const rows = entry.rows
+        const rows = savedLayers.slice(0,entry.first).concat(entry.rows,savedLayers.slice(savedLayers.length-entry.last))
         if (!preservesLocks(rows) || (entry.voicePath && lockedTrack(3))) return
-        const previous = {rows:savedLayers, edit:entry.edit, voicePath:entry.voicePath ? workspace.voicePath : ""}
+        const previous = layerDelta(rows,savedLayers,entry.edit,entry.voicePath ? workspace.voicePath : "")
         if (entry.voicePath) {
             const ws = Object.assign({},workspace,{voicePath:entry.voicePath})
             if (!store.saveDubEdit(rows,ws)) return
@@ -295,7 +308,7 @@ ApplicationWindow {
         if (store && !(voicePath ? store.saveDubEdit(rows,ws) : store.saveLayers(rows))) restoreLayers(savedLayers)
         else {
             if (edit && !memory.write([edit])) edit = null
-            rememberLayers(edit,voicePath ? workspace.voicePath : "")
+            rememberLayers(rows,edit,voicePath ? workspace.voicePath : "")
             if (voicePath) workspace = ws
             savedLayers = rows
             if (edit) jobsDialog.logLine(edit.after ? "Đã ghi nhớ câu vừa sửa" : "Đã bỏ ghi nhớ câu này")

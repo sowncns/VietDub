@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import QtQuick.Controls
 import QtQuick.Layouts
 import CapCap
@@ -15,6 +16,15 @@ Dialog {
     focus: true
     closePolicy: Popup.NoAutoClose
 
+    Settings {
+        id: perf
+        category: "Performance"
+        property int mode: 0
+        property int ram: 4
+        property int vram: 4
+        property int threads: 4
+        property int cache: 1024
+    }
     property var items: []
     property string deviceMode: ""
     property string gpuReason: ""
@@ -230,6 +240,29 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
+        RowLayout {
+            Label { text: "Hiệu năng"; font.bold: true }
+            ComboBox {
+                objectName: "performanceMode"
+                model: ["Tự động", "Tiết kiệm RAM", "Cân bằng", "Hiệu năng cao", "Tùy chỉnh"]
+                Layout.preferredWidth: 180
+                currentIndex: perf.mode
+                onActivated: { perf.mode = currentIndex; perf.sync() }
+            }
+            Item { Layout.fillWidth: true }
+            Label { text: "Cache OCR/STT (MiB)" }
+            SpinBox { from: 64; to: 32768; stepSize: 64; value: perf.cache; editable: true
+                onValueModified: { perf.cache = value; perf.sync() } }
+        }
+        RowLayout {
+            visible: perf.mode === 4
+            Label { text: "Mục tiêu RAM (GiB)" }
+            SpinBox { from: 1; to: 256; value: perf.ram; onValueModified: { perf.ram = value; perf.sync() } }
+            Label { text: "VRAM (GiB)" }
+            SpinBox { from: 1; to: 128; value: perf.vram; onValueModified: { perf.vram = value; perf.sync() } }
+            Label { text: "Luồng AI" }
+            SpinBox { from: 1; to: 32; value: perf.threads; onValueModified: { perf.threads = value; perf.sync() } }
+        }
         spacing: 10
         RowLayout {
             Layout.fillWidth: true

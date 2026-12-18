@@ -177,6 +177,8 @@ Rectangle {
             VideoOutput { id: surface; visible: !viewer.controls.hidden(0); anchors.fill: parent }
             Image {
                 id: poster
+                cache: false
+                sourceSize.width: 1920
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectFit
                 source: viewer.controls.project ? viewer.controls.project.thumb : ""

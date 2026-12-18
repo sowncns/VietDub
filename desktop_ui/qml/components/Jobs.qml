@@ -127,6 +127,7 @@ Dialog {
     property alias voiceIndex: voiceBox.currentIndex
     property alias resolutionIndex: resolutionBox.currentIndex
     property alias resolutions: resolutionBox.model
+    property string metricsText: ""
     property string historyText: ""
     property string lastLine: ""
     onHistoryTextChanged: if (!historyText) lastLine = ""
@@ -141,7 +142,7 @@ Dialog {
         onTriggered: jobs.elapsed = Math.floor((Date.now()-jobs.startedAt)/1000)
     }
     onRunningChanged: {
-        if (running) startedAt = Date.now()
+        if (running) { startedAt = Date.now(); metricsText = "" }
         else if (host.minimizedJob && !host.logVisible) host.restoreJob()
     }
     function logLine(line) {
@@ -365,6 +366,7 @@ Dialog {
     Connections {
         target: jobs.host.store
         ignoreUnknownSignals: true
+        function onMetrics(message) { if (jobs.running) jobs.metricsText = message }
         function onProgress(message) {
             if (!jobs.running) return
             jobs.message = message

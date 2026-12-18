@@ -284,6 +284,12 @@ def _download_whisper_from_custom_repo(model_name: str) -> str | None:
     return None
 
 
+def _limit_cpu(kwargs):
+    if "STUDIO_THREADS" in os.environ:
+        return dict(kwargs, cpu_threads=int(os.environ["STUDIO_THREADS"]))
+    return kwargs
+
+
 def _load_whisper_model(model_name):
     _ensure_openmp_runtime_compat()
     _ensure_cuda_runtime_on_path()
@@ -326,7 +332,7 @@ def _load_whisper_model(model_name):
 
             def _do_load():
                 try:
-                    load_result[0] = WhisperModel(model_name, **model_kwargs)
+                    load_result[0] = WhisperModel(model_name, **_limit_cpu(model_kwargs))
                 except Exception as e:
                     load_error[0] = e
 
@@ -365,7 +371,7 @@ def _load_whisper_model(model_name):
 
                 def _do_fb_load():
                     try:
-                        fb_result[0] = WhisperModel(model_name, **fallback_kwargs)
+                        fb_result[0] = WhisperModel(model_name, **_limit_cpu(fallback_kwargs))
                     except Exception as e:
                         fb_error[0] = e
 
@@ -656,7 +662,7 @@ def transcribe_audio(
             if not os.path.isdir(str(model_name)):
                 cpu_kwargs["download_root"] = _faster_whisper_cache_dir()
             from faster_whisper import WhisperModel
-            cpu_model = WhisperModel(model_name, **cpu_kwargs)
+            cpu_model = WhisperModel(model_name, **_limit_cpu(cpu_kwargs))
             return transcribe_audio_with_model(
                 cpu_model,
                 audio_path,

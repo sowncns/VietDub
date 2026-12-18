@@ -30,6 +30,7 @@ Item {
             Rectangle { anchors.fill: parent; visible: kind === 2; color: tint; opacity: strength / 100 }
             Image {
                 anchors.fill: parent
+                sourceSize.width: 1920
                 source: kind === 3 && /^file:\/\/\/[a-z]:\//i.test(asset) ? asset : ""
                 fillMode: Image.PreserveAspectFit
                 opacity: strength / 100

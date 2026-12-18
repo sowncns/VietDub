@@ -155,7 +155,11 @@ def subtitle_rows(job):
 
 def run_encoder(args, work, seconds):
     if seconds <= 0:
-        return subprocess.run(args, cwd=work, stderr=subprocess.PIPE)
+        with tempfile.TemporaryFile() as errors:
+            result = subprocess.run(args, cwd=work, stderr=errors)
+            errors.seek(max(0, errors.tell() - 8192))
+            result.stderr = errors.read()
+            return result
     command = [args[0], "-progress", "pipe:1", "-nostats", *args[1:]]
     last = 0
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
@@ -322,6 +326,11 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
         args += ["-frames:v","1","-an",str(output)]
     else:
         args += ["-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
+    if os.getenv("STUDIO_THREADS"):
+        threads = os.environ["STUDIO_THREADS"]
+        args[1:1] = ["-filter_threads", threads, "-filter_complex_threads", threads, "-threads", threads]
+        if not audio_only:
+            args[-1:-1] = ["-threads:v", threads]
     seconds = 0
     if job["task"] == "export" and not clean:
         if clips:
@@ -460,6 +469,19 @@ def filter_scan(job, cues, frames, speech=None, screen=None):
 
 
 def read_ocr(job, speech_job=None):
+    monitor = job.get("_monitor")
+    if monitor:
+        monitor.stage("OCR", True)
+    try:
+        return _read_ocr(job, speech_job)
+    finally:
+        if monitor:
+            monitor.stage("OCR", False)
+        if "ocr_processor" in sys.modules:
+            sys.modules["ocr_processor"].unload_ocr_engine()
+
+
+def _read_ocr(job, speech_job=None):
     from ocr_quality import ocr_quality
 
     opts, video = job["options"], job["video"]
@@ -521,7 +543,8 @@ def read_ocr(job, speech_job=None):
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
             pending = cache.with_suffix("." + uuid.uuid4().hex + ".tmp")
-            pending.write_text(json.dumps(dict(cues=cues,frames=frames), ensure_ascii=False), encoding="utf8")
+            with pending.open("w", encoding="utf8") as stream:
+                json.dump(dict(cues=cues, frames=frames), stream, ensure_ascii=False)
             pending.replace(cache)
         except OSError:
             progress("Không ghi được bộ nhớ đệm OCR")
@@ -966,14 +989,23 @@ def transcribe_cached(wav, opts):
             pass
     started = time.perf_counter()
     progress("STT · Bắt đầu nhận dạng", model, "·", language)
-    cues = transcribe_audio(wav,argument,language=language,on_progress=progress)
+    try:
+        cues = transcribe_audio(wav,argument,language=language,on_progress=progress)
+    finally:
+        if model in ("base","small","medium","large-v3-turbo"):
+            from whisper_processor import unload_whisper_models
+            unload_whisper_models()
+        else:
+            from sensevoice_processor import unload_model
+            unload_model()
     if not cues:
         raise ValueError("Không tìm thấy câu nào.")
     progress(f"STT · {len(cues)} câu trong {time.perf_counter()-started:.1f} giây")
     pending = cache.with_suffix("." + uuid.uuid4().hex + ".tmp")
     try:
         cache.parent.mkdir(parents=True,exist_ok=True)
-        pending.write_text(json.dumps(cues,ensure_ascii=False),encoding="utf8")
+        with pending.open("w", encoding="utf8") as stream:
+            json.dump(cues, stream, ensure_ascii=False)
         pending.replace(cache)
     except (OSError, TypeError, ValueError):
         from contextlib import suppress
@@ -1018,6 +1050,17 @@ def series_voices(opts, samples):
 
 
 def recognize_speech(job, work, cues=None):
+    monitor = job.get("_monitor")
+    if monitor:
+        monitor.stage("STT" if job["task"] != "identity" else "Giọng", True)
+    try:
+        return _recognize_speech(job, work, cues)
+    finally:
+        if monitor:
+            monitor.stage("STT" if job["task"] != "identity" else "Giọng", False)
+
+
+def _recognize_speech(job, work, cues=None):
     task,opts,video = job["task"],job["options"],job["video"]
     wav = str(work/"audio.wav")
     if job.get("clips"):
@@ -1140,8 +1183,8 @@ def run_task(job, work):
         from services.hybrid_transcript import compare_ocr_and_stt,merge_hybrid_clusters
         screen = []
         # Keep the OCR engine on this thread. Only merge once both inputs are complete.
-        if device == "cuda" and opts.get("asr","sensevoice") != "sensevoice":
-            progress("Dùng lần lượt STT và OCR để giới hạn bộ nhớ GPU")
+        if not job.get("parallel", True) or (device == "cuda" and opts.get("asr","sensevoice") != "sensevoice"):
+            progress("Dùng lần lượt STT và OCR để giới hạn bộ nhớ")
             stt = recognize_speech(job, work)
             raw, frames = read_ocr(job)
         else:
@@ -1236,14 +1279,30 @@ def main():
     target = Path(sys.argv[1])
     try:
         request = json.load(sys.stdin)
-        result = run(request,target.parent)
+        monitor = None
+        if request.get("task") in ("ocr","stt","hybrid","identity","speakers","voice","export","preview","mux","split","join","revoice","clone","mixdown","audio","draft"):
+            from services.studio_memory import Monitor, MODES
+            monitor = Monitor(ROOT, request.get("performance", {}))
+            policy = monitor.start()
+            request["parallel"] = policy["parallel"]
+            request["_monitor"] = monitor
+            progress(MODES[policy["mode"]], "· Tối đa", policy["threads"], "luồng AI · Lô STT", policy["batch"])
+        try:
+            result = run(request,target.parent)
+        finally:
+            if monitor:
+                cache = monitor.finish()
+                for stage, peak in monitor.stages.items():
+                    progress("RAM toàn tác vụ khi chạy", stage, "· Đỉnh lấy mẫu", peak, "MiB")
+                progress("Đỉnh RAM tác vụ", monitor.peak or "—", "MiB · Cache OCR/STT", cache, "MiB")
     except Exception as exc:
         detail = str(exc)
         secret = request.get("options",{}).get("key","").strip()
         if secret:
             detail = detail.replace(secret,"***")
         result = {"error":detail[:500] or type(exc).__name__}
-    target.write_text(json.dumps(result,ensure_ascii=False),encoding="utf8")
+    with target.open("w", encoding="utf8") as stream:
+        json.dump(result, stream, ensure_ascii=False)
 
 
 if __name__ == "__main__":

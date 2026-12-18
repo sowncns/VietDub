@@ -205,7 +205,7 @@ Rectangle {
                         color: "#101319"
                         radius: 5
                         Label { anchors.centerIn: parent; visible: cover.status !== Image.Ready; text: "▶"; font.pixelSize: 20; color: Theme.muted }
-                        Image { id: cover; anchors.fill: parent; source: modelData.thumb; fillMode: Image.PreserveAspectFit; asynchronous: true }
+                        Image { id: cover; sourceSize.width: 480; cache: false; anchors.fill: parent; source: modelData.thumb; fillMode: Image.PreserveAspectFit; asynchronous: true }
                         Label {
                             anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 5
                             padding: 3; text: modelData.duration; color: "white"; font.pixelSize: 11

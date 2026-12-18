@@ -517,7 +517,7 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
         # derives it from its installed-package path, which is unreliable in
         # a PyInstaller bundle and can surface as a generic "No such file or
         # directory" error in the OCR Translator worker.
-        cpu_threads = min(8, max(2, (os.cpu_count() or 4) // 2))
+        cpu_threads = min(int(os.getenv("STUDIO_THREADS", "8")), 8, max(2, (os.cpu_count() or 4) // 2))
         base_params = {
             "Global.log_level": "error",
             "Global.model_root_dir": models_dir,
@@ -1196,7 +1196,7 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
             job = None
             if crop is not None:
                 # A sliced region otherwise holds the entire decoded frame alive.
-                job = pool.submit(recognize, crop.copy())
+                job = pool.submit(recognize, crop if crop.flags.owndata else crop.copy())
             pending.append((timestamp, kind, job))
             if len(pending) >= workers * 2:
                 yield unpack(pending.popleft())
@@ -1400,7 +1400,7 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
 
         workers = 1
         if isinstance(ocr_engine, WindowsMediaOcrEngine):
-            workers = windows_ocr_workers()
+            workers = min(windows_ocr_workers(), int(os.getenv("STUDIO_THREADS", "64")))
             print(f"[OCR] Windows OCR workers={workers}")
 
         def samples():
@@ -1461,7 +1461,7 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                         if is_blank:
                             yield timestamp, "blank", None
                         else:
-                            yield timestamp, "ocr", cropped if native else cropped.copy()
+                            yield timestamp, "ocr", cropped if native or workers > 1 else cropped.copy()
                 finally:
                     if native:
                         proc.close()

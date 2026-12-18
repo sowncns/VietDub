@@ -2,6 +2,7 @@ import os
 import subprocess
 import uuid
 import wave
+import tempfile
 
 import numpy as np
 import soundfile as sf
@@ -9,6 +10,30 @@ import soundfile as sf
 from native_accel import duck_mono_16k, mix_gain, mix_loop, stretch_into
 
 from runtime_paths import bin_path, subprocess_hidden_kwargs, subprocess_text_kwargs
+
+
+def _mix_buffer(shape):
+    # An unnamed file is reclaimed with the last mapping, including on exceptions.
+    size = int(np.prod(shape)) * 4
+    if size <= int(os.getenv("STUDIO_BUFFER_MB", "128")) * 1024**2:
+        return np.zeros(shape, dtype=np.float32)
+    # /tmp may itself be a RAM disk. Use the local cache volume for large mixes.
+    directory = os.path.join(os.path.expanduser("~"), ".cache", "VietDub", "mix")
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.TemporaryFile(dir=directory) as file:
+        if hasattr(os, "posix_fallocate"):
+            os.posix_fallocate(file.fileno(), 0, size)
+        else:
+            file.truncate(size)
+        return np.memmap(file, dtype=np.float32, mode="r+", shape=shape)
+
+
+def _grow_mix(buffer, size):
+    larger = _mix_buffer((size, *buffer.shape[1:]))
+    for start in range(0, len(buffer), 262144):
+        block = buffer[start:start + 262144]
+        larger[start:start + len(block)] = block
+    return larger
 
 
 def _ffmpeg_path():
@@ -745,7 +770,7 @@ def build_voice_track_from_srt_segments(
         init_duration_ms = int(max_end * 1000) + 500
 
     total_samples = int(init_duration_ms * target_sr / 1000)
-    base_buffer = np.zeros(max(0, total_samples), dtype=np.float32)
+    base_buffer = _mix_buffer(max(0, total_samples))
 
     for idx, (seg, wav_path) in enumerate(zip(segments, tts_wav_paths)):
         if not wav_path or not os.path.exists(wav_path):
@@ -789,13 +814,14 @@ def build_voice_track_from_srt_segments(
 
         if end_sample > base_buffer.size:
             pad_size = max(end_sample - base_buffer.size, target_sr)
-            base_buffer = np.pad(base_buffer, (0, pad_size))
+            base_buffer = _grow_mix(base_buffer, len(base_buffer) + pad_size)
 
         base_buffer[start_sample:end_sample] += clip_data
 
-    peak = float(np.max(np.abs(base_buffer))) if base_buffer.size else 0.0
+    peak = max(float(base_buffer.max()), -float(base_buffer.min())) if base_buffer.size else 0.0
     if peak > 1.0:
-        base_buffer = (base_buffer / peak) * 0.999
+        base_buffer /= peak
+        base_buffer *= 0.999
 
     os.makedirs(os.path.dirname(output_wav_path) or ".", exist_ok=True)
     sf.write(output_wav_path, base_buffer, target_sr, subtype="PCM_16")
@@ -959,6 +985,26 @@ def mix_original_with_dub(
     return output_wav_path
 
 
+def _read_mix_source(path, sample_rate, channels):
+    # Native-rate WAVs can be decoded directly into bounded blocks. Preserve
+    # the existing resampling and multichannel paths for other formats.
+    try:
+        info = sf.info(path)
+    except (OSError, RuntimeError):
+        info = None
+    if (info and info.samplerate == sample_rate and info.channels == channels
+            and info.frames * channels * 4 > int(os.getenv("STUDIO_BUFFER_MB", "128")) * 1024**2):
+        data = _mix_buffer((info.frames, channels) if channels == 2 else info.frames)
+        offset = 0
+        with sf.SoundFile(path) as source:
+            for block in source.blocks(blocksize=262144, dtype="float32"):
+                data[offset:offset+len(block)] = block
+                offset += len(block)
+        return data[:offset]
+    return (_read_audio_to_mono_float32(path, target_sr=sample_rate)[0] if channels == 1
+            else _read_stereo_audio(path, sample_rate))
+
+
 def mix_audio_tracks(
     *,
     tracks: list[dict],
@@ -1014,11 +1060,10 @@ def mix_audio_tracks(
         raise ValueError("No active audio tracks to mix.")
 
     shape = () if channels == 1 else (2,)
-    base_buffer = np.zeros((int(max_end_ms * sample_rate / 1000), *shape), dtype=np.float32)
+    base_buffer = _mix_buffer((int(max_end_ms * sample_rate / 1000), *shape))
     has_audio = False
     for raw, path, volume, start_ms, end_ms, source_start_ms in normalized_tracks:
-        audio = (_read_audio_to_mono_float32(path, target_sr=sample_rate)[0] if channels == 1
-                 else _read_stereo_audio(path, sample_rate))
+        audio = _read_mix_source(path, sample_rate, channels)
         if source_start_ms > 0:
             source_start_samples = int(source_start_ms * sample_rate / 1000)
             if source_start_samples < len(audio):
@@ -1054,7 +1099,7 @@ def mix_audio_tracks(
                 cut_times.update(t for t in (start, end) if 0.0 < t < duration)
                 shift += added
 
-            warped_audio = np.zeros((int(round(duration * sample_rate)), *shape), dtype=np.float32)
+            warped_audio = _mix_buffer((int(round(duration * sample_rate)), *shape))
             cuts = sorted(cut_times)
             for start, end in zip(cuts, cuts[1:]):
                 out_start, out_end = int(round(start * sample_rate)), int(round(end * sample_rate))
@@ -1082,8 +1127,7 @@ def mix_audio_tracks(
         end_sample = start_sample + render_samples
         required = max(end_sample, int(max_end_ms * sample_rate / 1000))
         if required > len(base_buffer):
-            padding = [(0, required - len(base_buffer))] + [(0, 0)] * len(shape)
-            base_buffer = np.pad(base_buffer, padding)
+            base_buffer = _grow_mix(base_buffer, required)
         mix = mix_loop if loop else mix_gain
         mix(base_buffer[start_sample:end_sample], audio, linear_gain)
         has_audio = True

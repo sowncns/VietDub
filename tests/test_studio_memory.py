@@ -1,0 +1,87 @@
+from pathlib import Path
+import os
+import sys
+
+import numpy as np
+import soundfile as sf
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from services.studio_memory import cache_budget, plan
+
+
+def test_memory_modes():
+    assert not plan({}, 2000, None)["parallel"]
+    assert not plan({"mode": 1}, 20000, None)["parallel"]
+    assert plan({"mode": 2}, 8000, None)["parallel"]
+    assert plan({"mode": 3}, 8000, (70, 7200, 8192))["gpu_batch"] == 1
+    low = plan({"mode": 4, "ram": 2, "threads": 1}, 16000, None)
+    assert low["threads"] == low["batch"] == 1
+
+
+def test_cache_evicts_only_generated_results(tmp_path):
+    for n, name in enumerate(("studio_ocr", "studio_stt")):
+        folder = tmp_path / "temp" / name
+        folder.mkdir(parents=True)
+        path = folder / ("a"*64 + ".json")
+        path.write_bytes(bytes(700000))
+        os.utime(path, (100+n, 100+n))
+    keep = folder / "notes.json"
+    keep.write_text("keep")
+    cache_budget(tmp_path, 1)
+    assert keep.exists() and path.exists()
+    assert not (tmp_path / "temp/studio_ocr" / path.name).exists()
+
+
+def test_disk_mix_matches_in_memory(tmp_path, monkeypatch):
+    import audio_mixer as mixer
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = str(tmp_path / "input.wav")
+    sf.write(path, np.random.default_rng(2).uniform(-1, 1, (50000, 2)), 16000)
+    tracks = [{"path": path, "start": .25, "source_start": .1},
+              {"path": path, "volume": 75, "end": 5, "loop": True}]
+    def render(limit):
+        monkeypatch.setenv("STUDIO_BUFFER_MB", str(limit))
+        out = tmp_path / f"{limit}.wav"
+        mixer.mix_audio_tracks(tracks=tracks, output_wav_path=str(out), channels=2, prevent_clipping=True)
+        return out.read_bytes()
+    assert render(128) == render(0)
+    assert isinstance(mixer._mix_buffer(10), np.memmap)
+
+
+def test_streamed_vad_handles_block_boundaries(monkeypatch):
+    import vad_processor as vad
+    from types import SimpleNamespace
+    windows = []
+    detector = SimpleNamespace(accept_waveform=lambda x: windows.append(x.copy()),
+                               empty=lambda: True, flush=lambda: None)
+    monkeypatch.setattr(vad, "_VAD", detector)
+    monkeypatch.setattr(vad, "_VAD_CONFIG", None)
+    monkeypatch.setattr(vad, "_WINDOW_SIZE", 512)
+    audio = np.arange(160123, dtype="float32")
+    assert vad.get_speech_segments(audio) == []
+    assert np.array_equal(np.concatenate(windows)[:len(audio)], audio)
+    assert not np.concatenate(windows)[len(audio):].any()
+
+
+def test_monitor_pressure_and_cleanup(tmp_path, monkeypatch):
+    from services import studio_memory as memory
+    if memory.psutil is None:
+        import pytest
+        pytest.skip("Requires psutil")
+    from types import SimpleNamespace
+    for key in ("STUDIO_THREADS", "STUDIO_BATCH", "STUDIO_BUFFER_MB", "OMP_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CAPCAP_WHISPER_GPU_BATCH_SIZE"):
+        monkeypatch.setenv(key, "4")
+    monkeypatch.setattr(memory, "gpu_usage", lambda: (60, 7000, 8192))
+    monkeypatch.setattr(memory.psutil, "virtual_memory", lambda: SimpleNamespace(available=1024**3))
+    monitor = memory.Monitor(tmp_path, {"mode": 3})
+    monitor.stage("STT", True)
+    policy = monitor.start()
+    try:
+        monitor.thread.join(.1)
+        assert not policy["parallel"] and os.environ["STUDIO_BATCH"] == "1"
+        assert os.environ["CAPCAP_WHISPER_GPU_BATCH_SIZE"] == "1"
+    finally:
+        monitor.finish()
+    assert not monitor.thread.is_alive()
+    assert monitor.peak > 0

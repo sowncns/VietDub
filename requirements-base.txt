@@ -7,3 +7,5 @@ python-mpv
 cryptography>=43
 keyring>=25
 packaging>=24
+
+psutil>=5.9

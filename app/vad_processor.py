@@ -31,7 +31,7 @@ def _ensure_vad():
         config.silero_vad.min_silence_duration = 0.28
         config.silero_vad.min_speech_duration = 0.08
         config.sample_rate = 16000
-        config.num_threads = min(4, max(1, (os.cpu_count() or 2) // 2))
+        config.num_threads = min(int(os.getenv("STUDIO_THREADS", "4")), 4, max(1, (os.cpu_count() or 2) // 2))
 
         _WINDOW_SIZE = config.silero_vad.window_size
 
@@ -60,8 +60,6 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
     if audio is None or len(audio) == 0:
         return []
 
-    print(f"[VAD] audio stats: min={audio.min():.4f} max={audio.max():.4f} mean_abs={np.abs(audio).mean():.6f}")
-
     try:
         detector = _VAD
         if _VAD_CONFIG is not None:
@@ -75,7 +73,7 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
         offset = 0
 
         while offset < len(audio):
-            remaining = len(audio) - offset
+            remaining = min(sr * 5, len(audio) - offset)
             chunk = audio[offset:offset + remaining]
             buffer = np.concatenate([buffer, chunk])
             offset += remaining
@@ -95,7 +93,7 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
                     end_sample = start_sample
 
                 start = start_sample / sr
-                end = end_sample / sr
+                end = min(end_sample, len(audio)) / sr
 
                 if end > start:
                     segments.append({
@@ -105,6 +103,8 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
 
                 detector.pop()
 
+        if len(buffer):
+            detector.accept_waveform(np.pad(buffer, (0, _WINDOW_SIZE - len(buffer))))
         detector.flush()
 
         while not detector.empty():
@@ -118,7 +118,7 @@ def get_speech_segments(audio: np.ndarray, sr: int = 16000) -> list[dict]:
                 end_sample = start_sample
 
             start = start_sample / sr
-            end = end_sample / sr
+            end = min(end_sample, len(audio)) / sr
 
             if end > start:
                 segments.append({

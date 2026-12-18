@@ -120,3 +120,23 @@ MSVC Rust toolchain for CPython, independently of Qt's MinGW timeline DLL.
 The script builds a Release extension in `app/`. Rebuild when changing Python
 versions. Source runs retain the Python fallback. The protected update packager
 always builds and checks its own copy in the staging directory.
+
+### Quản lý bộ nhớ
+
+Vào **Tài nguyên và model → Hiệu năng**. Cấu hình được lưu trên máy và áp
+dụng khi bắt đầu tác vụ tiếp theo. Tự động chọn theo RAM khả dụng. Tiết kiệm
+RAM chạy lần lượt STT và OCR, thu nhỏ lô nhận dạng và giới hạn số luồng.
+Cân bằng và Hiệu năng cao cho phép chạy song song khi đủ bộ nhớ. Tùy chỉnh
+đặt mục tiêu RAM, VRAM và số luồng cho các engine hỗ trợ. Các mục tiêu này
+điều chỉnh lịch chạy và kích thước lô. Model vẫn cần đủ bộ nhớ để nạp.
+
+Nhật ký hiển thị CPU toàn máy, RAM của worker và các tiến trình con, RAM
+khả dụng, cùng số liệu GPU NVIDIA số 0 nếu nvidia-smi hoạt động. Các đỉnh
+theo bước là số đo toàn tác vụ khi bước đó đang chạy, có thể bao gồm bước
+chạy song song. Bản cài cũ thiếu psutil cần cập nhật môi trường Python
+hoặc dùng gói đầy đủ để xem số liệu trực tiếp.
+
+Mặc định giữ tổng cộng 1024 MiB kết quả OCR và STT. Khi bắt đầu và kết
+thúc tác vụ xử lý, worker dọn các tệp kết quả tự sinh cũ nhất trong
+`temp/studio_ocr` và `temp/studio_stt`. Các bộ đệm trộn âm thanh lớn có
+thể dùng tệp tạm ở `~/.cache/VietDub/mix`. Cần đủ dung lượng đĩa cho chúng.

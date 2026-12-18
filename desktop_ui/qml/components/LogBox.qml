@@ -20,6 +20,13 @@ Rectangle {
             Button { flat: true; text: "Sao chép"; enabled: !!output.length; onClicked: { output.selectAll(); output.copy(); output.deselect() } }
             Button { flat: true; text: "Xóa"; enabled: !box.jobs.running && !!output.length; onClicked: box.jobs.historyText = "" }
         }
+        Label {
+            Layout.fillWidth: true
+            text: box.jobs.metricsText
+            visible: !!text
+            color: Theme.muted
+            wrapMode: Text.Wrap
+        }
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true

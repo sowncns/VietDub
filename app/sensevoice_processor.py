@@ -49,7 +49,7 @@ def load_model(model_dir: str, language: str = "auto"):
         pref = "model.int8.onnx" if "model.int8.onnx" in onnx_files else onnx_files[0]
         model_path = os.path.join(model_dir, pref)
 
-        threads = min(8, max(2, os.cpu_count() or 4))
+        threads = min(int(os.getenv("STUDIO_THREADS", "8")), 8, max(2, os.cpu_count() or 4))
         try:
             _recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=model_path,
@@ -171,10 +171,35 @@ def _format_time_hms(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+class _WaveSlices:
+    """Read only the requested samples from Studio's mono 16 kHz WAV."""
+    def __init__(self, source):
+        self.source = source
+
+    def __len__(self):
+        return len(self.source)
+
+    def __getitem__(self, region):
+        start, stop, _ = region.indices(len(self))
+        self.source.seek(start)
+        return self.source.read(max(0, stop - start), dtype="float32")
+
+
+def unload_model():
+    global _recognizer, _current_model_dir, _current_language
+    with _lock:
+        _recognizer = None
+        _current_model_dir = _current_language = ""
+
+
 def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto", on_progress=None) -> list[dict]:
-    import sherpa_onnx
+    import soundfile as sf
 
     load_model(model_dir, language=language)
+    with sf.SoundFile(audio_path) as source:
+        if source.samplerate == 16000 and source.channels == 1:
+            return _decode(_WaveSlices(source), on_progress)
+    # Compatibility for external inputs requiring rate conversion.
     sr, audio = wavfile.read(audio_path)
     if getattr(audio, "ndim", 1) > 1:
         audio = audio.mean(axis=1)
@@ -186,6 +211,10 @@ def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto",
         g = gcd(int(sr), 16000)
         audio = resample_poly(audio, 16000 // g, int(sr) // g).astype(np.float32)
 
+    return _decode(audio, on_progress)
+
+
+def _decode(audio, on_progress):
     from vad_processor import get_speech_segments
     try:
         from native_accel import clean_asr_segments
@@ -198,7 +227,7 @@ def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto",
     total_segs = len(segments)
     results = []
     pad_samples = int(0.18 * 16000)  # 180ms speech pad to protect initial/final consonants
-    batch_size = 8
+    batch_size = int(os.getenv("STUDIO_BATCH", "8"))
     has_batch_decode = hasattr(_recognizer, "decode_streams")
 
     padded_bounds = []
@@ -217,8 +246,11 @@ def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto",
         end_s = min(max_end, raw_end + pad_samples)
         padded_bounds.append((idx, seg, start_s, end_s))
 
-    for b_start in range(0, len(padded_bounds), batch_size):
+    b_start = 0
+    while b_start < len(padded_bounds):
+        batch_size = max(1, min(batch_size, int(os.getenv("STUDIO_BATCH", "8"))))
         batch_items = padded_bounds[b_start : b_start + batch_size]
+        b_start += len(batch_items)
         active_streams = []
         active_meta = []
         for idx, seg, start_s, end_s in batch_items:
@@ -266,18 +298,16 @@ def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto",
                 pass
 
     if not results:
-        stream = _recognizer.create_stream()
-        stream.accept_waveform(16000, audio)
-        _recognizer.decode_stream(stream)
-        res = stream.result
-        text = res.text.strip()
-        if text:
-            duration = float(len(audio)) / 16000.0
-            subsegs = _smart_split_sensevoice_tokens(res.tokens, res.timestamps, 0.0, duration)
-            if subsegs:
-                results.extend(subsegs)
-            else:
-                results.append({"start": 0.0, "end": round(duration, 3), "text": text})
+        # Even the no-VAD fallback must not pass an entire movie to ONNX.
+        for start in range(0, total_samples, 30 * 16000):
+            end = min(total_samples, start + 30 * 16000)
+            stream = _recognizer.create_stream()
+            stream.accept_waveform(16000, audio[start:end])
+            _recognizer.decode_stream(stream)
+            res = stream.result
+            if res.text.strip():
+                subsegs = _smart_split_sensevoice_tokens(res.tokens, res.timestamps, start / 16000, end / 16000)
+                results.extend(subsegs or [{"start": start / 16000, "end": end / 16000, "text": res.text.strip()}])
 
     results = clean_asr_segments(results)
     tot_hms = _format_time_hms(total_duration) if total_duration > 0 else "--:--"

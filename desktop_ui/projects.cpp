@@ -107,6 +107,11 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
             return;
         }
     }
+    QSettings settings;
+    settings.beginGroup("Performance");
+    QVariantMap performance;
+    for (const auto &key : settings.childKeys()) performance[key] = settings.value(key).toInt();
+    job["performance"] = performance;
     job["task"] = task;
     job["options"] = options;
     job["input"] = input.toLocalFile();
@@ -128,7 +133,9 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
     connect(p,&QProcess::readyReadStandardOutput,this,[this,p]{
         while (p->canReadLine()) {
             auto line = p->readLine();
-            if (line.startsWith("STUDIO_RESOURCE ")) {
+            if (line.startsWith("STUDIO_METRICS ")) {
+                emit metrics(QString::fromUtf8(line.mid(15)).trimmed());
+            } else if (line.startsWith("STUDIO_RESOURCE ")) {
                 auto data = QJsonDocument::fromJson(line.mid(16).trimmed()).object();
                 if (!data.isEmpty()) emit resourceProgress(data.toVariantMap());
             } else if (line.startsWith("STUDIO ")) emit progress(QString::fromUtf8(line.mid(7)).trimmed());

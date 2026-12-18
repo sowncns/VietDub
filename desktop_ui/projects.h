@@ -35,6 +35,7 @@ signals:
     void opened(QVariantMap project);
     void failed(QString message);
     void completed(QVariantMap result);
+    void metrics(QString message);
     void progress(QString message);
     void resourceProgress(QVariantMap progress);
 private:
