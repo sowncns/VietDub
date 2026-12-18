@@ -1,0 +1,156 @@
+name: Windows 1.0.6
+on:
+  push:
+    branches: ["release/windows-1.0.6"]
+permissions:
+  contents: read
+env:
+  QT_WINDOWS: "6.8.3"
+  PYTHON_VERSION: "3.14"
+  VERSION: "1.0.6"
+  SOURCE_SHA: "71f1c7215b653f33281039452e8141c3a857ff24521182c0209f1fb606d55cdc"
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/checkout cannot fetch SHA-256 repositories, so clone with git.
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          git clone --depth 50 --branch "${GITHUB_REF_NAME}" \
+            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --detach "$SOURCE_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_WINDOWS }}
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          modules: qtmultimedia
+          # Keep the Python chosen above; the action would install its own.
+          setup-python: false
+          tools: "tools_mingw1310,qt.tools.win64_mingw1310"
+      - name: Put Qt's MinGW first in PATH
+        run: |
+          mingw="$(cygpath -u "$QT_ROOT_DIR")/../../Tools/mingw1310_64/bin"
+          ls "$mingw/g++.exe"
+          cygpath -w "$(realpath "$mingw")" >> "$GITHUB_PATH"
+      - name: Install Rust targets and build tools
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          python -m pip install -r desktop_ui/requirements-build.txt numpy ninja
+      - name: Build
+        env:
+          VERSION: "1.0.6"
+        run: |
+          g++ --version | head -n 1
+          cmake -S desktop_ui -B build -G Ninja \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DSTUDIO_PROTECTED=ON -DVIETDUB_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target capcap_ui
+          python desktop_ui/package_update.py build "VietDub-$VERSION-windows-x64.zip"
+      - uses: astral-sh/setup-uv@v6
+      - name: Assemble the app folder
+        env:
+          VERSION: "1.0.6"
+        run: |
+          app=stage/VietDub
+          mkdir -p "$app"
+          # bin/ is gitignored. Fetch the same Silero VAD model the app ships.
+          mkdir -p bin
+          curl -fsSL -o bin/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+          echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  bin/silero_vad.onnx" | sha256sum -c -
+          python -m zipfile -e "VietDub-$VERSION-windows-x64.zip" "$app"
+          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime --no-translations \
+            --qmldir desktop_ui/qml "$app/capcap_ui.exe"
+          # The app runs .venv/Scripts/python.exe. Python finds Lib/ by searching
+          # upward from the executable, so a copy of the interpreter in Scripts works.
+          cp -r "$(cygpath -u "$pythonLocation")" "$app/.venv"
+          rm -rf "$app/.venv/Lib/site-packages" "$app/.venv/Lib/test" "$app/.venv/Lib/idlelib"
+          python desktop_ui/runtime_bundle.py "$app"
+          cp "$app"/.venv/python*.exe "$app"/.venv/python*.dll "$app"/.venv/vcruntime140*.dll "$app/.venv/Scripts/"
+          mkdir -p "$app/bin/ffmpeg"
+          cp bin/silero_vad.onnx "$app/bin/"
+          cp -r assets "$app/"
+          cp LICENSE THIRD_PARTY_LICENSES.md "$app/"
+          mkdir -p "$app/models" "$app/temp" "$app/output" "$app/projects"
+          "$app/.venv/Scripts/python.exe" -I -c "import pip, keyring, requests, psutil"
+          du -sh "$app"
+      - name: Build the .exe installer
+        env:
+          VERSION: "1.0.6"
+        run: |
+          curl -fsSL -o installer/vc_redist.x64.exe https://aka.ms/vs/17/release/vc_redist.x64.exe
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$iscc" ]; then choco install innosetup -y --no-progress; fi
+          "$iscc" -Q "-DMyAppVersion=$VERSION" "-DSourceDir=$(cygpath -w "$PWD/stage/VietDub")" \
+            "-DOutputName=VietDub-$VERSION-windows-x64-setup" "-O$(cygpath -w "$PWD")" installer/CapCap_Setup.iss
+          ls -la VietDub-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            VietDub-*-windows-x64.zip
+            VietDub-*-windows-x64-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: build-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # actions/checkout cannot fetch SHA-256 repositories, so clone with git.
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          git clone --depth 50 --branch "${GITHUB_REF_NAME}" \
+            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --detach "$SOURCE_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # The update ZIPs are still built and checked (the installers contain
+      # them), but only the installers are attached to the release.
+      - name: Check ZIPs and create the release
+        run: |
+          cd dist
+          shopt -s nullglob
+          installers=(VietDub-*.exe VietDub-*.deb)
+          (( ${#installers[@]} > 0 ))
+          python3 ../desktop_ui/github_release.py --repo "$RELEASE_REPO" VietDub-*.zip | tee ../check.txt
+          {
+            echo "**Windows:** tải \`VietDub-$VERSION-windows-x64-setup.exe\` rồi chạy để cài."
+            echo
+            echo
+            echo "| File | SHA-256 |"
+            echo "|---|---|"
+            for file in "${installers[@]}"; do
+              echo "| $file | $(sha256sum "$file" | cut -d' ' -f1) |"
+            done
+          } > ../notes.md
+          args=()
+          if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ]; then
+            args+=(--target "$SOURCE_SHA")
+          fi
+          gh release create "$VERSION" --repo "$RELEASE_REPO" "${args[@]}" \
+            --title "VietDub Studio $VERSION" --notes-file ../notes.md "${installers[@]}"
+          cat ../notes.md >> "$GITHUB_STEP_SUMMARY"
