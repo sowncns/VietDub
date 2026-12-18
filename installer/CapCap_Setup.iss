@@ -2,7 +2,15 @@
 ; Ho tro: Chon thu muc cai dat, tao Desktop icon, tu dong cai Microsoft Visual C++ Redistributable x64 (kiem tra phien ban >= 14.43)
 
 #define MyAppName "VietDub Studio"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+#ifndef SourceDir
+  #define SourceDir "..\dist\CapCap"
+#endif
+#ifndef OutputName
+  #define OutputName "VietDubStudio_Setup"
+#endif
 #define MyAppPublisher "CapCap"
 #define MyAppURL "https://github.com/notepower2k1/CapCap"
 #define MyAppExeName "capcap_ui.exe"
@@ -24,7 +32,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=no
 AllowNoIcons=yes
 OutputDir=..\dist_installer
-OutputBaseFilename=VietDubStudio_Setup
+OutputBaseFilename={#OutputName}
 SetupIconFile=..\assets\capcap.ico
 Compression=lzma2/normal
 SolidCompression=yes
@@ -44,7 +52,7 @@ Name: "{app}"; Permissions: users-modify
 
 [Files]
 ; Bo source ung dung tu VietDub Studio dist
-Source: "..\dist\CapCap\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Microsoft Visual C++ 2015-2022 Redistributable (x64)
 Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall; Check: not IsVCRedistSufficient

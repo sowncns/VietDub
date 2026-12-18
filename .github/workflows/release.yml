@@ -80,7 +80,7 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1-dev
+          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1-dev ffmpeg rsync zip
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_LINUX }}
@@ -90,8 +90,14 @@ jobs:
           modules: qtmultimedia
           # Keep the Python chosen above; the action would install its own.
           setup-python: false
-      - name: Install build tools
-        run: python -m pip install -r desktop_ui/requirements-build.txt numpy ninja
+      - uses: astral-sh/setup-uv@v6
+      - name: Create the bundled Python runtime
+        run: |
+          # uv-managed Python is relocatable, so it can be shipped inside the app.
+          uv venv --python "$PYTHON_VERSION" --managed-python .venv
+          uv pip install --python .venv/bin/python -r requirements-local.txt \
+            -r desktop_ui/requirements-build.txt numpy ninja "PySide6==$QT_LINUX"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Build
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -103,10 +109,21 @@ jobs:
             -DSTUDIO_PROTECTED=ON -DVIETDUB_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target capcap_ui
           python desktop_ui/package_update.py build "VietDub-$VERSION-linux-x64.zip"
+      - name: Build the .deb installer
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          mkdir -p portable
+          bash desktop_ui/package_linux.sh "VietDub-$VERSION-linux-x64.zip" portable
+          bash desktop_ui/package_deb.sh "portable/VietDub-$VERSION-linux-x64" .
+          rm -rf portable
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64
-          path: VietDub-*-linux-x64.zip
+          path: |
+            VietDub-*-linux-x64.zip
+            VietDub-*-linux-x64.deb
+          compression-level: 0
           if-no-files-found: error
 
   build-windows:
@@ -160,10 +177,50 @@ jobs:
             -DSTUDIO_PROTECTED=ON -DVIETDUB_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target capcap_ui
           python desktop_ui/package_update.py build "VietDub-$VERSION-windows-x64.zip"
+      - name: Install the runtime Python packages
+        run: |
+          python -m pip install -r requirements-local.txt
+          # RapidOCR pulls in the CPU-only wheel. Keep exactly one ONNX runtime.
+          python -m pip uninstall -y onnxruntime onnxruntime-gpu
+          python -m pip install --no-deps onnxruntime-gpu==1.24.4
+      - name: Assemble the app folder
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          app=stage/VietDub
+          mkdir -p "$app"
+          unzip -q "VietDub-$VERSION-windows-x64.zip" -d "$app"
+          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime --no-translations \
+            --qmldir desktop_ui/qml "$app/capcap_ui.exe"
+          # The app runs .venv/Scripts/python.exe. Python finds Lib/ by searching
+          # upward from the executable, so a copy of the interpreter in Scripts works.
+          cp -r "$(cygpath -u "$pythonLocation")" "$app/.venv"
+          cp "$app"/.venv/python*.exe "$app"/.venv/python*.dll "$app"/.venv/vcruntime140*.dll "$app/.venv/Scripts/"
+          mkdir -p "$app/bin/ffmpeg"
+          cp bin/ffmpeg/ffmpeg.exe bin/ffmpeg/ffprobe.exe "$app/bin/ffmpeg/"
+          cp bin/silero_vad.onnx "$app/bin/"
+          cp -r assets "$app/"
+          cp LICENSE THIRD_PARTY_LICENSES.md "$app/"
+          mkdir -p "$app/models" "$app/temp" "$app/output" "$app/projects"
+          "$app/.venv/Scripts/python.exe" -I -c "import sys, psutil, onnx, onnxruntime, av, PySide6; print(sys.prefix); assert 'CUDAExecutionProvider' in onnxruntime.get_available_providers(); from sea_g2p.g2p import G2P; G2P('vi').convert('xin chào')"
+          du -sh "$app"
+      - name: Build the .exe installer
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          curl -fsSL -o installer/vc_redist.x64.exe https://aka.ms/vs/17/release/vc_redist.x64.exe
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -f "$iscc" ]; then choco install innosetup -y --no-progress; fi
+          "$iscc" -Q "-DMyAppVersion=$VERSION" "-DSourceDir=$(cygpath -w "$PWD/stage/VietDub")" \
+            "-DOutputName=VietDub-$VERSION-windows-x64-setup" "-O$(cygpath -w "$PWD")" installer/CapCap_Setup.iss
+          ls -la VietDub-*
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
-          path: VietDub-*-windows-x64.zip
+          path: |
+            VietDub-*-windows-x64.zip
+            VietDub-*-windows-x64-setup.exe
+          compression-level: 0
           if-no-files-found: error
 
   release:
@@ -193,13 +250,16 @@ jobs:
       - name: Check ZIPs and create the release
         run: |
           cd dist
+          ls -la
           python3 ../desktop_ui/github_release.py --repo "$RELEASE_REPO" VietDub-*.zip | tee ../check.txt
           {
-            echo "Bản cập nhật cho VietDub Studio $VERSION."
+            echo "**Cài mới:** Windows tải \`VietDub-$VERSION-windows-x64-setup.exe\`, Linux (Ubuntu/Debian) tải \`VietDub-$VERSION-linux-x64.deb\`."
             echo
-            echo "| Nền tảng | SHA-256 |"
+            echo "Các file .zip dùng cho chức năng cập nhật trong app."
+            echo
+            echo "| File | SHA-256 |"
             echo "|---|---|"
-            for file in VietDub-*.zip; do
+            for file in VietDub-*; do
               echo "| $file | $(sha256sum "$file" | cut -d' ' -f1) |"
             done
           } > ../notes.md
@@ -211,5 +271,5 @@ jobs:
             args+=(--draft)
           fi
           gh release create "$VERSION" --repo "$RELEASE_REPO" "${args[@]}" \
-            --title "VietDub Studio $VERSION" --notes-file ../notes.md VietDub-*.zip
+            --title "VietDub Studio $VERSION" --notes-file ../notes.md VietDub-*
           cat ../notes.md >> "$GITHUB_STEP_SUMMARY"

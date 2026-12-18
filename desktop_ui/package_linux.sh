@@ -16,6 +16,11 @@ qt=".venv/lib/$version/site-packages/PySide6/Qt"
 test -f "$qt/lib/libQt6Quick.so.6"
 mkdir -p "$dest/.venv/bin" "$dest/.venv/lib/$version/site-packages" "$dest/bin/ffmpeg"
 install -m755 "$(readlink -f .venv/bin/python)" "$dest/.venv/bin/python"
+# Relocatable builds (such as uv-managed Python) link libpython from ../lib.
+pybin=$(readlink -f .venv/bin/python)
+if ldd "$pybin" | grep -q "libpython"; then
+    cp -a "$(dirname "$pybin")"/../lib/libpython3*.so* "$dest/.venv/lib/"
+fi
 filters=(--exclude='__pycache__' --exclude='*.pyc' --exclude='.env' --exclude='*.key' --exclude='direct_url.json')
 rsync -rt "${filters[@]}" --exclude=sitecustomize.py --exclude=site-packages --exclude=dist-packages "$stdlib/" "$dest/.venv/lib/$version/"
 # Debian Python uses dist-packages when the bundled interpreter is its own prefix.
