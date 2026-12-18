@@ -92,16 +92,18 @@ if [[ $os == linux ]]; then
 else
     # Bản Windows dùng Qt 6.8.3 MinGW, giống bản đã phát hành trước đây.
     QT_VERSION=6.8.3
-    QT="${VIETDUB_QT:-$HOME/Qt/$QT_VERSION/mingw_64}"
-    MINGW="$HOME/Qt/Tools/mingw1310_64/bin"
+    QTBASE="$HOME/Qt"
+    [[ -f /c/Qt/$QT_VERSION/mingw_64/lib/cmake/Qt6/Qt6Config.cmake ]] && QTBASE=/c/Qt
+    QT="${VIETDUB_QT:-$QTBASE/$QT_VERSION/mingw_64}"
+    MINGW="$(dirname "$(dirname "$QT")")/Tools/mingw1310_64/bin"
     PY=.venv/Scripts/python.exe
     if [[ ! -f $QT/lib/cmake/Qt6/Qt6Config.cmake ]]; then
         step "Tải Qt $QT_VERSION MinGW vào ~/Qt (lần đầu)"
-        uvx --from aqtinstall aqt install-qt windows desktop "$QT_VERSION" win64_mingw -m qtmultimedia -O "$(cygpath -w "$HOME/Qt")"
+        uvx --from aqtinstall aqt install-qt windows desktop "$QT_VERSION" win64_mingw -m qtmultimedia -O "$(cygpath -w "$QTBASE")"
     fi
     if [[ ! -f $MINGW/g++.exe ]]; then
         step "Tải trình biên dịch MinGW 13.1 (lần đầu)"
-        uvx --from aqtinstall aqt install-tool windows desktop tools_mingw1310 qt.tools.win64_mingw1310 -O "$(cygpath -w "$HOME/Qt")"
+        uvx --from aqtinstall aqt install-tool windows desktop tools_mingw1310 qt.tools.win64_mingw1310 -O "$(cygpath -w "$(dirname "$(dirname "$QT")")")"
     fi
     export PATH="$MINGW:$PATH"
     rustup target add x86_64-pc-windows-gnu >/dev/null 2>&1 || rustup target add x86_64-pc-windows-gnu
