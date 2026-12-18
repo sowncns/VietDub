@@ -21,10 +21,6 @@ env:
   # "true" leaves the release as a draft until you press Publish.
   RELEASE_DRAFT: "true"
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -234,6 +230,10 @@ jobs:
   release:
     needs: [plan, build-linux, build-windows]
     runs-on: ubuntu-24.04
+    # Only the upload step is serialized, so ordinary pushes never cancel a release.
+    concurrency:
+      group: release-${{ needs.plan.outputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
