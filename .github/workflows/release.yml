@@ -113,6 +113,10 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
+          # bin/ is gitignored. Fetch the same Silero VAD model the app ships.
+          mkdir -p bin
+          curl -fsSL -o bin/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+          echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  bin/silero_vad.onnx" | sha256sum -c -
           mkdir -p portable
           bash desktop_ui/package_linux.sh "VietDub-$VERSION-linux-x64.zip" portable
           bash desktop_ui/package_deb.sh "portable/VietDub-$VERSION-linux-x64" .
@@ -189,7 +193,11 @@ jobs:
         run: |
           app=stage/VietDub
           mkdir -p "$app"
-          unzip -q "VietDub-$VERSION-windows-x64.zip" -d "$app"
+          # bin/ is gitignored. Fetch the same Silero VAD model the app ships.
+          mkdir -p bin
+          curl -fsSL -o bin/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+          echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  bin/silero_vad.onnx" | sha256sum -c -
+          python -m zipfile -e "VietDub-$VERSION-windows-x64.zip" "$app"
           "$QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime --no-translations \
             --qmldir desktop_ui/qml "$app/capcap_ui.exe"
           # The app runs .venv/Scripts/python.exe. Python finds Lib/ by searching
