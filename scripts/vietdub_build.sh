@@ -78,8 +78,13 @@ fi
 # ---- Windows: nhờ GitHub Actions build (chạy song song trong lúc build Linux) ----
 run_id=""
 if ((win)); then
-    git fetch -q origin main || true
-    if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
+    if ! git rev-parse --git-dir >/dev/null 2>&1; then
+        echo "!! Bỏ qua bản Windows: thư mục này không phải git clone (tải ZIP thì không build được .exe)."
+        win=0
+    elif ! git fetch -q origin main; then
+        echo "!! Bỏ qua bản Windows: không kết nối được GitHub (git fetch lỗi)."
+        win=0
+    elif [[ -n $(git status --porcelain --untracked-files=no) ]]; then
         echo "!! Bỏ qua bản Windows: còn thay đổi chưa commit (GitHub chỉ build được code đã push)."
         win=0
     elif [[ $(git rev-parse HEAD) != $(git rev-parse origin/main) ]]; then
