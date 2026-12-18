@@ -73,6 +73,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Free disk space
+        run: |
+          # The runner has ~14 GB free; the bundled runtime needs more room.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h /
       - name: Install system libraries
         run: |
           sudo apt-get update
@@ -114,7 +120,11 @@ jobs:
           curl -fsSL -o bin/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
           echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  bin/silero_vad.onnx" | sha256sum -c -
           mkdir -p portable
+          rm -rf build "$UV_CACHE_DIR"
           bash desktop_ui/package_linux.sh "VietDub-$VERSION-linux-x64.zip" portable
+          # Only the .deb is published; drop the portable ZIP before packing it.
+          rm -f portable/*-portable.zip
+          df -h .
           bash desktop_ui/package_deb.sh "portable/VietDub-$VERSION-linux-x64" .
           rm -rf portable
       - uses: actions/upload-artifact@v4

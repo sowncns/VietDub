@@ -17,7 +17,8 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/opt/vietdub"
 mkdir -p "$app" "$stage/usr/bin" "$stage/usr/share/applications" \
     "$stage/usr/share/icons/hicolor/256x256/apps" "$stage/DEBIAN"
-cp -a "$src/." "$app/"
+# Hard links avoid a second copy of the multi-GB runtime on the same disk.
+cp -al "$src/." "$app/" 2>/dev/null || cp -a "$src/." "$app/"
 rm -f "$app/README.txt"
 
 # Use the distribution's FFmpeg so its shared libraries always match.
