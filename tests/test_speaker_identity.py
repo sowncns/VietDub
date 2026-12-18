@@ -1,13 +1,10 @@
 """Voice enrollment and suggestions; automated tests do not download models."""
 from copy import deepcopy
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
 import sys
-import threading
-import time
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -16,15 +13,12 @@ import pytest
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from services import speaker_identity as identity
-from services.series_memory import SeriesMemoryStore
-from test_series_memory import APP, WORKSPACE, make_dialog, saved_series
-from ui.widgets.series_memory_dialog import NEW_CHARACTER
-from PySide6.QtWidgets import QMessageBox
+from test_series_memory import saved_series
 
 
 def vector(axis=0):
@@ -164,130 +158,6 @@ def test_cached_samples_survive_readonly_cache_and_cancel_does_not_publish(tmp_p
     with pytest.raises(InterruptedError):
         service.extract(audio, cues, str(tmp_path), is_canceled=lambda: True)
     assert not (tmp_path / "analysis" / "speaker_voiceprints.json").exists()
-
-
-def test_ui_prefills_by_voice_and_never_overwrites_a_manual_selection(tmp_path):
-    _, series, mapping = saved_series(tmp_path)
-    series = identity.enroll_samples(series, mapping, {"SPEAKER_00": sample(0), "SPEAKER_01": sample(1)})
-    store = SeriesMemoryStore(tmp_path)
-    series = store.save(series, expected_revision=series["revision"])
-    gui, _, dialog = make_dialog(tmp_path)
-    dialog.selector.setCurrentIndex(dialog.selector.findData(series["id"]))
-    dialog.voice.completed({"SPEAKER_00": sample(1), "SPEAKER_01": sample(0)}, "")
-    assert dialog.combos["SPEAKER_00"].currentData() == mapping["SPEAKER_01"]
-    assert dialog.combos["SPEAKER_01"].currentData() == mapping["SPEAKER_00"]
-    dialog.combos["SPEAKER_00"].setCurrentIndex(dialog.combos["SPEAKER_00"].findData(mapping["SPEAKER_00"]))
-    dialog.voice.refresh()
-    assert dialog.combos["SPEAKER_00"].currentData() == mapping["SPEAKER_00"]
-    dialog.accept()
-    gui.close()
-
-
-def test_fresh_voice_samples_can_suggest_new_links_after_speaker_redetection(tmp_path):
-    from services.series_memory import binding_for
-    store, series, mapping = saved_series(tmp_path)
-    series = store.save(identity.enroll_samples(series, mapping, {"SPEAKER_00": sample(0), "SPEAKER_01": sample(1)}),
-                        expected_revision=series["revision"])
-    gui, controller, initial = make_dialog(tmp_path)
-    initial.accept()
-    old_cues = deepcopy(gui.current_segments)
-    controller.set_series_binding(binding_for(series, mapping, old_cues, "en", "vi"))
-    gui.current_segments[0]["speaker"], gui.current_segments[1]["speaker"] = "SPEAKER_01", "SPEAKER_00"
-    from ui.widgets.series_memory_dialog import SeriesMemoryDialog
-    dialog = SeriesMemoryDialog(controller)
-    assert dialog.stale_binding
-    assert all(not combo.currentData() for combo in dialog.combos.values())
-    dialog.voice.completed({"SPEAKER_00": sample(1), "SPEAKER_01": sample(0)}, "")
-    assert dialog.combos["SPEAKER_00"].currentData() == mapping["SPEAKER_01"]
-    assert dialog.combos["SPEAKER_01"].currentData() == mapping["SPEAKER_00"]
-    assert dialog.suggested_links  # still requires confirmation, not silently applied
-    dialog.accept()
-    gui.close()
-
-
-def test_possible_new_character_and_voice_are_only_saved_by_explicit_update(tmp_path):
-    store, series, mapping = saved_series(tmp_path)
-    series = identity.enroll_samples(series, mapping, {"SPEAKER_00": sample(0), "SPEAKER_01": sample(1)})
-    series = store.save(series, expected_revision=series["revision"])
-    before = store.path(series["id"]).read_bytes()
-    workspace = deepcopy(WORKSPACE)
-    workspace["profiles"]["SPEAKER_01"]["name"] = "New person"
-    gui, controller, dialog = make_dialog(tmp_path, workspace=workspace)
-    dialog.selector.setCurrentIndex(dialog.selector.findData(series["id"]))
-    dialog.voice.completed({"SPEAKER_00": sample(0), "SPEAKER_01": sample(2, key="new")}, "")
-    assert dialog.combos["SPEAKER_01"].currentData() == NEW_CHARACTER
-    assert store.path(series["id"]).read_bytes() == before
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-        dialog.publish()
-    saved = store.load(series["id"])
-    assert len(saved["characters"]) == 3
-    character = dialog.combos["SPEAKER_01"].currentData()
-    assert saved["characters"][character]["voice_samples"][0]["fingerprint"] == sample(2, key="new")["fingerprint"]
-    assert "series_memory" not in controller.workspace()
-    dialog.accept()
-    gui.close()
-
-
-def test_first_episode_create_enrolls_samples_in_one_action(tmp_path):
-    gui, controller, dialog = make_dialog(tmp_path)
-    dialog.voice.completed({"SPEAKER_00": sample(0), "SPEAKER_01": sample(1)}, "")
-    with patch.object(dialog, "choose_series_action", return_value="create"), \
-         patch("ui.widgets.series_memory_dialog.QInputDialog.getText", return_value=("Series", True)):
-        dialog.create_series()
-    series = dialog.store.list()[0]
-    assert all(profile.get("voice_samples") for profile in series["characters"].values())
-    dialog.accept()
-    gui.close()
-
-
-@pytest.mark.parametrize("close_early", [False, True])
-def test_background_extraction_keeps_manual_choice_and_cancels_cleanly(tmp_path, close_early):
-    from PySide6.QtCore import QTimer
-    store, series, mapping = saved_series(tmp_path)
-    series = identity.enroll_samples(series, mapping, {"SPEAKER_00": sample(0), "SPEAKER_01": sample(1)})
-    series = store.save(series, expected_revision=series["revision"])
-    with patch.object(QTimer, "singleShot"):
-        gui, controller, dialog = make_dialog(tmp_path)
-    dialog.selector.setCurrentIndex(dialog.selector.findData(series["id"]))
-    audio = Path(controller.root()) / "source" / "extracted_audio.wav"
-    sf.write(audio, np.ones(32000) * .1, 16000)
-    gui.current_project_state.set_artifact("extracted_audio", str(audio))
-    release, entered = threading.Event(), threading.Event()
-    before = store.path(series["id"]).read_bytes()
-
-    def extract(*args, **kwargs):
-        entered.set()
-        assert release.wait(3)
-        if kwargs["is_canceled"]():
-            raise InterruptedError("canceled")
-        return {"SPEAKER_00": sample(1), "SPEAKER_01": sample(0)}
-
-    with patch.object(identity.SpeakerIdentityService, "extract", side_effect=extract):
-        dialog.voice.start()
-        worker = dialog.voice.worker
-        assert entered.wait(2)
-        assert dialog.voice.busy
-        assert not dialog.publish_button.isEnabled()
-        combo = dialog.combos["SPEAKER_00"]
-        combo.setCurrentIndex(combo.findData(mapping["SPEAKER_00"]))
-        dialog.link_changed("SPEAKER_00")
-        if close_early:
-            dialog.accept()
-        release.set()
-        assert worker.wait(3000)
-        deadline = time.monotonic() + 2
-        while dialog.voice.busy and time.monotonic() < deadline:
-            APP.processEvents()
-        APP.processEvents()
-    assert combo.currentData() == mapping["SPEAKER_00"]
-    assert store.path(series["id"]).read_bytes() == before
-    if close_early:
-        assert not dialog.voice.samples
-    else:
-        assert dialog.voice.samples
-        assert dialog.combos["SPEAKER_01"].currentData() == mapping["SPEAKER_00"]
-    dialog.accept()
-    gui.close()
 
 
 def test_voice_matching_resource_uses_official_checksum_and_existing_model(tmp_path):

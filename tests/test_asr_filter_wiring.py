@@ -12,106 +12,21 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
 
 from asr_options import normalize_asr_options
 from core.models import AudioChunk
 from engines.remote_whisper_adapter import RemoteWhisperAdapter
 from engines.whisper_adapter import WhisperAdapter
 from services.engine_runtime import EngineRuntime
-from services.project_service import ProjectService
 from workflows.prepare_workflow import PrepareWorkflow
-from worker_adapters import processing_workers
-from worker_adapters.processing_workers import (
-    AlternateRangeTranscriptionWorker,
-    PrepareWorkflowWorker,
-    TranscriptionWorker,
-)
 
 
 class TestAsrFilterWiring(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_local_and_rpc_prepare_workers_send_a_job_snapshot(self):
-        requested = {
-            "dedup_enabled": False,
-            "dedup_similarity": 0.91,
-            "hallucination_filter_enabled": False,
-            "hallucination_silence_threshold": 4.5,
-        }
-        expected = normalize_asr_options(requested)
-        env = {
-            "CAPCAP_ASR_DEDUP_ENABLED": "1",
-            "CAPCAP_ASR_DEDUP_SIMILARITY": "0.55",
-            "CAPCAP_WHISPER_HALLUCINATION_FILTER": "1",
-            "CAPCAP_WHISPER_HALLUCINATION_SILENCE_SECONDS": "1.0",
-        }
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, env, clear=False), \
-                patch.object(processing_workers, "_get_voice_preview_utils", return_value=SimpleNamespace(voice_provider=lambda _name: "piper")):
-            remote = PrepareWorkflowWorker(
-                folder, "video.mp4", "subtitle", "fast", "zh", "vi", False,
-                False, "", "base", force_remote_api=True, asr_options=requested,
-            )
-            with patch("remote_api.remote_api_post", return_value={"project_state_path": "project.json"}) as post:
-                remote.run()
-            self.assertEqual(post.call_args.args[0], "/v1/prepare")
-            self.assertEqual(post.call_args.args[1]["asr_options"], expected)
-
-            captured = {}
-
-            class FakePrepareWorkflow:
-                def __init__(self, _workspace):
-                    pass
-
-                def run(self, video_path, **kwargs):
-                    captured.update(kwargs)
-                    return SimpleNamespace(project_root=folder)
-
-            local = PrepareWorkflowWorker(
-                folder, "video.mp4", "subtitle", "fast", "zh", "vi", False,
-                False, "", "base", asr_options=requested,
-            )
-            with patch("runtime_profile.is_remote_profile", return_value=False), \
-                    patch("workflows.prepare_workflow.PrepareWorkflow", FakePrepareWorkflow):
-                local.run()
-            self.assertEqual(captured["asr_options"], expected)
-
-    def test_direct_and_range_workers_pass_options_only_to_whisper(self):
-        requested = {"dedup_enabled": False, "hallucination_silence_threshold": 4.0}
-        expected = normalize_asr_options(requested)
-        with patch.object(processing_workers, "EngineRuntime") as engine_cls:
-            engine = engine_cls.return_value
-            direct = TranscriptionWorker("audio.wav", "base", "zh", asr_options=requested)
-            direct.run()
-            self.assertEqual(engine.transcribe_audio.call_args.args, ("audio.wav", "base"))
-            self.assertEqual(engine.transcribe_audio.call_args.kwargs["language"], "zh")
-            self.assertEqual(engine.transcribe_audio.call_args.kwargs["asr_options"], expected)
-
-        with tempfile.TemporaryDirectory() as folder:
-            video = Path(folder) / "video.mp4"
-            video.touch()
-            with patch.object(processing_workers, "EngineRuntime") as engine_cls, \
-                    patch.object(processing_workers.subprocess, "run"):
-                engine = engine_cls.return_value
-                engine.transcribe_audio.return_value = [{"start": 0.0, "end": 1.0, "text": "hello"}]
-                range_worker = AlternateRangeTranscriptionWorker(
-                    str(video), 3.0, 7.0, "whisper", "base", "en", asr_options=requested,
-                )
-                range_worker.run()
-                self.assertEqual(
-                    engine.transcribe_audio.call_args.kwargs["asr_options"], expected
-                )
-                self.assertTrue(
-                    os.path.basename(engine.transcribe_audio.call_args.args[0]).startswith("capcap_range_")
-                )
-
     def test_runtime_and_local_adapter_forward_explicit_options(self):
         options = normalize_asr_options({"hallucination_silence_threshold": 4.25})
         runtime = EngineRuntime()

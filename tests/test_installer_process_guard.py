@@ -1,3 +1,4 @@
+import shutil
 import ctypes
 import json
 import os
@@ -28,7 +29,8 @@ class TestInstallerProcessGuard(unittest.TestCase):
         # Compile the production guard into an isolated installer with one harmless file.
         suffix = uuid4().hex
         alias = ROOT / "dist" / "CapCap" / f"CapCapGuardProbe_{suffix}.exe"
-        os.link(ROOT / "dist" / "CapCap" / "CapCap.exe", alias)
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", alias)
         self.addCleanup(alias.unlink, missing_ok=True)
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -50,7 +52,7 @@ class TestInstallerProcessGuard(unittest.TestCase):
                 startup = subprocess.STARTUPINFO()
                 startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startup.wShowWindow = subprocess.SW_HIDE
-                process = subprocess.Popen([{str(alias)!r}, '--worker-server'], env=env,
+                process = subprocess.Popen([{str(alias)!r}, '-t', '127.0.0.1'], env=env,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, startupinfo=startup)
                 with open({str(pids_file)!r}, 'w') as stream:
                     json.dump({{'pid':process.pid}}, stream)

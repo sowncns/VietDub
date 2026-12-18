@@ -12,7 +12,7 @@ import urllib.request
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -29,7 +29,6 @@ from app.translation.providers.browser_bridge_provider import (
     BrowserBridgeServer,
     RemoteBridgeClient,
     ensure_bridge_server_running,
-    get_bridge_status,
     request_open_web_tab,
     stop_bridge_server,
 )
@@ -884,24 +883,6 @@ print('RESULT=' + json.dumps(state))
             owner.stop()
 
 
-class TestUiAiPolishEnabled(unittest.TestCase):
-    def test_is_ai_polish_enabled_browser_ai(self):
-        from ui.main_window import VideoTranslatorGUI
-        for prov in ("browser_ai", "gemini_web", "chatgpt_web"):
-            with patch.dict(os.environ, {"OPENAI_PROVIDER": prov}):
-                dummy = MagicMock(spec=VideoTranslatorGUI)
-                res = VideoTranslatorGUI.is_ai_polish_enabled(dummy)
-                self.assertTrue(res, f"Expected is_ai_polish_enabled() to return True for {prov}")
-
-    def test_is_ai_polish_enabled_google_web(self):
-        from ui.main_window import VideoTranslatorGUI
-        with patch.dict(os.environ, {"OPENAI_PROVIDER": "google"}):
-            dummy = MagicMock(spec=VideoTranslatorGUI)
-            dummy.translator_ai_cb = None
-            res = VideoTranslatorGUI.is_ai_polish_enabled(dummy)
-            self.assertFalse(res)
-
-
 class TestBrowserForegroundFocusAndProgressHint(unittest.TestCase):
     def test_allow_browser_foreground_focus_called_on_open_tab_and_execute_prompt(self):
         server = BrowserBridgeServer(port=0)
@@ -950,40 +931,6 @@ class TestBrowserForegroundFocusAndProgressHint(unittest.TestCase):
 
             self.assertEqual(result, "Xin chao")
             allow_focus.assert_called_once_with()
-
-    def test_translation_progress_dialog_browser_visibility_hint(self):
-        from PySide6.QtWidgets import QApplication
-        from i18n import VI_TRANSLATIONS, t
-        from ui.widgets.translation_progress_dialog import TranslationProgressDialog
-
-        app = QApplication.instance() or QApplication([])
-        expected_hint = t(TranslationProgressDialog.BROWSER_VISIBILITY_HINT)
-        self.assertIn(TranslationProgressDialog.BROWSER_VISIBILITY_HINT, VI_TRANSLATIONS)
-
-        def make_dialog(prov):
-            dialog = TranslationProgressDialog(None, provider=prov)
-
-            def cleanup_dialog():
-                dialog.dispose()
-                app.processEvents()
-
-            self.addCleanup(cleanup_dialog)
-            return dialog
-
-        for prov in ("browser_ai", "gemini_web", "chatgpt_web"):
-            with self.subTest(provider=prov):
-                dialog = make_dialog(prov)
-                self.assertIn(expected_hint, dialog.labelText())
-
-        for prov in ("openai", "google"):
-            with self.subTest(provider=prov):
-                dialog = make_dialog(prov)
-                self.assertNotIn(expected_hint, dialog.labelText())
-
-        switched = make_dialog("google")
-        self.assertNotIn(expected_hint, switched.labelText())
-        switched.set_status("browser_ai")
-        self.assertIn(expected_hint, switched.labelText())
 
 
 if __name__ == "__main__":

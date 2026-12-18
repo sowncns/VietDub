@@ -9,36 +9,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from services.character_workspace import cue_key, save_workspace, source_signature
 from workflows.prepare_workflow import PrepareWorkflow
-from ui.controllers.pipeline_controller import PipelineController
 
 
 CUES = [{"text": "hello", "start": 0, "end": .5}, {"text": "goodbye", "start": .5, "end": 1}]
-
-
-@pytest.mark.parametrize("target", ["transcript", "full"])
-def test_pipeline_never_uses_context_checkboxes_as_execution_flags(target):
-    gui = MagicMock()
-    gui.get_transcription_engine.return_value = "capcut"
-    gui.is_speaker_diarization_enabled.return_value = True
-    gui.character_context_cb.isChecked.return_value = True
-    ctrl = PipelineController(gui)
-    ctrl.target_stage = target
-    ctrl.force_transcription = False
-    with patch.object(ctrl, "_ensure_local_worker_running"), patch.object(ctrl, "_start_prepare_status_polling"), \
-         patch("ui.controllers.pipeline_controller.PrepareWorkflowWorker") as worker:
-        ctrl.start_prepare_workflow("video.mp4")
-    options = worker.call_args.kwargs
-    assert options["speaker_diarization"] is False
-    assert options["analyze_dialogue_context"] is False
-    assert options["reuse_saved_analysis"] is True
-    gui.is_speaker_diarization_enabled.assert_not_called()
-    gui.character_context_cb.isChecked.assert_not_called()
 
 
 def write_audio(path):
@@ -117,7 +96,6 @@ def test_saved_context_for_different_transcript_is_not_used(tmp_path):
 
 def test_queue_ignores_legacy_analysis_execution_flags(tmp_path):
     from queue_worker import run_job
-    from services.workflow_runtime import WorkflowRuntime
     runtime = MagicMock()
     runtime.project_service.projects_root = str(tmp_path / "projects")
     runtime.project_service._build_project_id.return_value = "project"
@@ -130,18 +108,3 @@ def test_queue_ignores_legacy_analysis_execution_flags(tmp_path):
     assert runtime.run_prepare.call_args.kwargs["analyze_dialogue_context"] is False
     assert runtime.run_prepare.call_args.kwargs["reuse_saved_analysis"] is True
     assert config["prepare"]["speaker_diarization"] is True  # no mutation of the stored profile
-
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_prepare_worker_forwards_reuse_mode_to_local_and_remote_execution(tmp_path, remote):
-    from ui.worker_adapters.processing_workers import PrepareWorkflowWorker
-    worker = PrepareWorkflowWorker(str(tmp_path), "video.mp4", "subtitle", "fast", "en", "vi", True,
-                                    False, "", "base", transcription_engine="capcut", reuse_saved_analysis=True)
-    with patch("runtime_profile.is_remote_profile", return_value=remote), \
-         patch("remote_api.remote_api_post", return_value={"project_state_path": "project.json"}) as post, \
-         patch("workflows.prepare_workflow.PrepareWorkflow") as workflow:
-        worker.run()
-    if remote:
-        assert post.call_args.args[1]["reuse_saved_analysis"] is True
-    else:
-        assert workflow.return_value.run.call_args.kwargs["reuse_saved_analysis"] is True

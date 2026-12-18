@@ -8,24 +8,21 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import numpy as np
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui", ROOT / "tests"):
+for directory in (ROOT, ROOT / "app", ROOT / "tests"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDialog
 
-import test_performance_queue as harness
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
 import video_processor
 from runtime_paths import subprocess_text_kwargs
-from ui.controllers.preview_controller import ExportSummaryDialog
-from ui.utils import performance_config
 from workflows.export_workflow import ExportWorkflow
 
 FFMPEG = Path(video_processor._ffmpeg_path())
@@ -214,92 +211,6 @@ class TestExportMetadataStripping(unittest.TestCase):
         self._assert_stripped(info)
         video_stream = self._assert_valid_media(info)
         self.assertEqual((video_stream["width"], video_stream["height"]), (120, 160))
-
-
-class TestExportMetadataDialogAndPersistence(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        harness.PerformanceQueueTests.setUpClass()
-
-    @classmethod
-    def tearDownClass(cls):
-        harness.PerformanceQueueTests.tearDownClass()
-
-    def setUp(self):
-        self.host = harness.PerformanceQueueTests()
-        self.host.setUp()
-
-    def tearDown(self):
-        self.host.tearDown()
-
-    def test_export_summary_dialog_checkbox_defaults_toggles_and_does_not_touch_qsettings(self):
-        app = QApplication.instance() or QApplication([])
-        settings = MagicMock()
-        settings.value.return_value = "medium"
-        with patch("ui.controllers.preview_controller.QSettings", return_value=settings):
-            dialog_default = ExportSummaryDialog(None, "Summary")
-            self.assertFalse(dialog_default.strip_source_metadata)
-            self.assertFalse(dialog_default.strip_metadata_cb.isChecked())
-            dialog_default.strip_metadata_cb.setChecked(True)
-            self.assertTrue(dialog_default.strip_source_metadata)
-            dialog_default._on_start()
-            for call in settings.setValue.call_args_list:
-                self.assertNotEqual(call.args[0], "strip_source_metadata")
-            dialog_default.deleteLater()
-
-            dialog_enabled = ExportSummaryDialog(None, "Summary", strip_source_metadata=True)
-            self.assertTrue(dialog_enabled.strip_source_metadata)
-            self.assertTrue(dialog_enabled.strip_metadata_cb.isChecked())
-            dialog_enabled.strip_metadata_cb.setChecked(False)
-            self.assertFalse(dialog_enabled.strip_source_metadata)
-            dialog_enabled._on_start()
-            for call in settings.setValue.call_args_list:
-                self.assertNotEqual(call.args[0], "strip_source_metadata")
-            dialog_enabled.deleteLater()
-        app.processEvents()
-
-    def test_preview_controller_confirm_export_summary_persists_setting_to_project_state(self):
-        video = self.host.source()
-        gui = self.host.editor(video)
-        gui.current_project_state.set_setting("strip_source_metadata", False)
-
-        def accept_with_toggle(dialog_self):
-            dialog_self.strip_metadata_cb.setChecked(True)
-            dialog_self._on_start()
-            return QDialog.Accepted
-
-        preview_mod = sys.modules[gui.preview_controller.__class__.__module__]
-        with patch.object(preview_mod.ExportSummaryDialog, "exec", accept_with_toggle):
-            result = gui.preview_controller._confirm_export_summary(
-                video_path=str(video),
-                output_path=str(self.host.root / "out.mp4"),
-                mode="subtitle",
-                audio_path="",
-            )
-
-        self.assertIsNotNone(result)
-        self.assertTrue(result[1])
-        self.assertTrue(gui.current_project_state.settings["strip_source_metadata"])
-        state_file = gui.project_service.project_file(gui.current_project_state.project_root)
-        reloaded = gui.project_service.load_project(state_file)
-        self.assertTrue(reloaded.settings["strip_source_metadata"])
-
-    def test_performance_config_capture_and_restore_round_trip_strip_source_metadata(self):
-        video = self.host.source()
-        gui = self.host.editor(video)
-
-        gui.current_project_state.set_setting("strip_source_metadata", True)
-        captured_true = performance_config.capture(gui)
-        self.assertTrue(captured_true["export"]["strip_source_metadata"])
-
-        gui.current_project_state.set_setting("strip_source_metadata", False)
-        self.assertFalse(gui.current_project_state.settings["strip_source_metadata"])
-        performance_config.restore(gui, captured_true, refresh=False)
-        self.assertTrue(gui.current_project_state.settings["strip_source_metadata"])
-
-        captured_true["export"]["strip_source_metadata"] = False
-        performance_config.restore(gui, captured_true, refresh=False)
-        self.assertFalse(gui.current_project_state.settings["strip_source_metadata"])
 
 
 if __name__ == "__main__":

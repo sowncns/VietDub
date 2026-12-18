@@ -1,6 +1,5 @@
 import concurrent.futures
 import io
-import multiprocessing
 import os
 import sys
 import tempfile
@@ -120,45 +119,6 @@ class TestAsrMergeService(unittest.TestCase):
         )
         self.assertEqual([item["segments"] for item in results], [segments_for(c.audio_path) for c in chunks])
         adapter.transcribe_with_model.assert_not_called()
-
-
-@unittest.skipUnless(os.name == "nt", "Windows frozen worker startup")
-class TestFrozenAsrWorkerStartup(unittest.TestCase):
-    def test_spawned_worker_runs_its_task_before_inherited_api_server_mode(self):
-        import PyInstaller
-
-        hook = Path(PyInstaller.__file__).parent / "hooks" / "rthooks" / "pyi_rth_multiprocessing.py"
-        with tempfile.TemporaryDirectory(dir=ROOT / "temp") as folder:
-            bootstrap = Path(folder) / "frozen_startup.py"
-            bootstrap.write_text(
-                "import runpy, sys\n"
-                f"sys.path.insert(0, {str(ROOT / 'app')!r})\n"
-                f"runpy.run_path({str(hook)!r})\n"
-                f"runpy.run_path({str(ROOT / 'ui' / 'gui.py')!r}, run_name='__main__')\n",
-                encoding="utf-8",
-            )
-
-            def command_line(**kwargs):
-                return [sys.executable, str(bootstrap), "--multiprocessing-fork"] + [
-                    f"{key}={value}" for key, value in kwargs.items()
-                ]
-
-            env = {
-                "CAPCAP_RUN_REMOTE_API_SERVER": "1", "CAPCAP_REMOTE_PRELOAD_MODELS": "0",
-                "CAPCAP_REMOTE_API_HOST": "127.0.0.1", "CAPCAP_REMOTE_API_PORT": "0",
-            }
-            with patch.dict(os.environ, env), patch("multiprocessing.spawn.get_command_line", side_effect=command_line):
-                pool = concurrent.futures.ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
-                try:
-                    pid = pool.submit(os.getpid).result(timeout=10)
-                    self.assertIn(pid, pool._processes)
-                    self.assertEqual(pool.submit(os.getenv, "CAPCAP_RUN_REMOTE_API_SERVER").result(timeout=5), "1")
-                finally:
-                    for process in pool._processes.values():
-                        if process.is_alive():
-                            process.terminate()
-                        process.join(timeout=5)
-                    pool.shutdown(wait=True, cancel_futures=True)
 
 
 if __name__ == "__main__":

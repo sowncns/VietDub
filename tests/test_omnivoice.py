@@ -9,19 +9,17 @@ import wave
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 # Initialize the UI's utils namespace before workflows import app.utils.
-from ui.main_window import VideoTranslatorGUI
 from engines import omnivoice_tts as omni
 from services import omnivoice_resources as resources
 from services.resource_download_service import ResourceDownloadService
 from workflows.voice_workflow import VoiceWorkflow
 from app.utils.voice_preview_utils import segment_cache_key, provider_native_speed
-from ui.worker_adapters.processing_workers import SegmentAudioPreviewWorker, VoiceSamplePreviewWorker
 
 
 def write_wav(path, rate=16000):
@@ -59,29 +57,6 @@ class OmniVoiceTests(unittest.TestCase):
             self.assertTrue(any("2/2 (100.0%)" in message for message in messages))
             self.assertEqual(workflow.engine_runtime.synthesize_segment.call_count, 2)
 
-    def test_quality_control_persists_steps_and_blocks_mid_run_change(self):
-        from PySide6.QtWidgets import QApplication, QWidget, QComboBox, QLabel
-        app = QApplication.instance() or QApplication([])
-        app._capcap_test_mode = True
-        host = QWidget()
-        host.omnivoice_quality_combo = QComboBox(host)
-        host.omnivoice_quality_hint = QLabel(host)
-        host.settings = MagicMock()
-        host._pipeline_active = False
-        for label, steps, description in omni.INFERENCE_PRESETS:
-            host.omnivoice_quality_combo.addItem(label, steps)
-        with patch.dict(os.environ, {"CAPCAP_OMNIVOICE_STEPS": "32"}):
-            host.omnivoice_quality_combo.setCurrentIndex(1)
-            VideoTranslatorGUI.on_omnivoice_quality_changed(host)
-            self.assertEqual(omni.inference_steps(), 24)
-            host.settings.setValue.assert_called_with("omnivoice_steps", 24)
-            self.assertTrue(host.omnivoice_quality_hint.text())
-            host._pipeline_active = True
-            host.omnivoice_quality_combo.setCurrentIndex(3)
-            VideoTranslatorGUI.on_omnivoice_quality_changed(host)
-            self.assertEqual(host.omnivoice_quality_combo.currentData(), 24)
-            self.assertEqual(omni.inference_steps(), 24)
-        host.deleteLater()
 
     def test_preset_steps_change_request_and_cache_fingerprint(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -226,26 +201,6 @@ class OmniVoiceTests(unittest.TestCase):
                 self.assertFalse(session.exists())
                 self.assertTrue(runtime.log_path.exists())
 
-    def test_single_segment_and_sample_workers_forward_language(self):
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
-        app._capcap_test_mode = True
-        with tempfile.TemporaryDirectory() as folder:
-            engine = MagicMock()
-            engine.synthesize_segment.side_effect = lambda **kw: write_wav(kw["wav_path"])
-            engine.trim_tts_boundary_silence.side_effect = lambda **kw: kw["input_wav_path"]
-            for worker in (
-                SegmentAudioPreviewWorker(folder, 0, "hello", "omnivoice:test-clone", 1., temp_dir=folder, target_language="ja"),
-                VoiceSamplePreviewWorker(folder, "hello", "omnivoice:test-clone", 1., temp_dir=folder, target_language="fr"),
-            ):
-                results = []
-                worker.finished.connect(lambda *args: results.append(args))
-                with patch("ui.worker_adapters.processing_workers.EngineRuntime", return_value=engine), patch.object(VoiceSamplePreviewWorker, "_normalize_preview_wav", side_effect=lambda p, **kw: p):
-                    worker.run()
-                self.assertTrue(results)
-                self.assertEqual(results[0][-1], "")
-                self.assertTrue(Path(results[0][-2]).is_file())
-                self.assertEqual(engine.synthesize_segment.call_args.kwargs["language_code"], worker.target_language)
 
     def test_dispatch_language_and_native_speed(self):
         from tts_processor import synthesize_text_to_wav_16k_mono, validate_voice_language
@@ -263,24 +218,6 @@ class OmniVoiceTests(unittest.TestCase):
         with patch.object(omni, "voice_fingerprint", return_value="b"):
             self.assertNotEqual(first, segment_cache_key(**kwargs, language_code="vi"))
 
-    def test_project_signature_and_outer_workflow_forward_omnivoice_language(self):
-        from services.project_service import ProjectService
-        from services.workflow_runtime import WorkflowRuntime
-        from ui.worker_adapters.processing_workers import VoiceOverWorker
-        with tempfile.TemporaryDirectory() as folder:
-            segments = [dict(start=0, end=1, text="hello", voice_name="omnivoice:test-clone")]
-            project = ProjectService(folder)
-            a = project.build_voice_signature(segments, language_code="ja")
-            self.assertNotEqual(a, project.build_voice_signature(segments, language_code="vi"))
-            runtime = WorkflowRuntime(folder)
-            runtime.voice_workflow = MagicMock()
-            runtime.run_voice(segments=segments, output_dir=folder, voice_name="omnivoice:test-clone", target_language="ja")
-            self.assertEqual(runtime.voice_workflow.run.call_args.kwargs["target_language"], "ja")
-            worker = VoiceOverWorker(folder, segments, folder, "", "fast", "omnivoice:test-clone", 1., "off", 50, 100, target_language="fr")
-            workflow = MagicMock()
-            with patch("workflows.voice_workflow.VoiceWorkflow", return_value=workflow), patch("runtime_profile.is_remote_profile", return_value=False):
-                worker.run()
-            self.assertEqual(workflow.run.call_args.kwargs["target_language"], "fr")
 
     def test_cloned_voice_is_self_contained_and_safe(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(omni, "_voices_dir", return_value=Path(folder)/"voices"), patch.object(omni, "_vieneu_reference_voices", return_value=[]):

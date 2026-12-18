@@ -80,38 +80,6 @@ def release(owner):
             _owner = None
 
 
-def editor_busy():
-    """Include manual processing in an already open editor."""
-    if busy():
-        return True
-    from PySide6.QtWidgets import QApplication, QMainWindow
-    for window in QApplication.topLevelWidgets() if QApplication.instance() else ():
-        if not isinstance(window,QMainWindow):
-            continue
-        if getattr(window, "_pipeline_active", False):
-            return True
-        for name in ("voice_thread", "prepare_workflow_thread", "export_thread", "transcription_thread", "translation_thread", "vocal_thread", "extraction_thread", "_voice_sample_preview_thread"):
-            worker = getattr(window, name, None)
-            try:
-                if worker is not None and worker.isRunning():
-                    return True
-            except RuntimeError:
-                pass
-        for worker in (getattr(window, "_segment_preview_threads", {}) or {}).values():
-            try:
-                if worker.isRunning():
-                    return True
-            except RuntimeError:
-                pass
-        for worker in getattr(window,"_retiring_workers",[]) or []:
-            try:
-                if worker.isRunning():
-                    return True
-            except RuntimeError:
-                pass
-    return False
-
-
 class ProcessingQueue:
     def __init__(self, workspace):
         self.path = Path(workspace)/"processing_queue.json"

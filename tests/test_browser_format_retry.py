@@ -1,11 +1,10 @@
-import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 from translation.errors import TranslationProviderError, TranslationValidationError

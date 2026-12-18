@@ -6,9 +6,8 @@ import sys
 import tempfile
 import unittest
 import uuid
-import time
 
-ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT/'ui'),str(ROOT/'app'),str(ROOT)]
+ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT/'app'),str(ROOT)]
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from services.supporter_client import SupporterClient,ProtectedStore
 from services.app_notifications import notification_items
@@ -56,29 +55,5 @@ class NotificationTests(unittest.TestCase):
             self.assertFalse(any(i['unread'] for i in notification_items(client.refresh())))
             self.assertLess(store.path.stat().st_size,65536)
 
-class NotificationUiTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-        cls.app=QApplication.instance() or QApplication([])
-
-    def test_bells_share_unread_state_without_network_when_opened_or_marked_read(self):
-        from PySide6.QtTest import QTest
-        from PySide6.QtCore import Qt
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.notification_center import NotificationBell
-        client,status,calls,_=fixture();controller=SupporterController(client=client);controller.status=status
-        first,second=NotificationBell(controller),NotificationBell(controller)
-        first.show();second.show();first.toggle_popup();self.app.processEvents()
-        self.assertEqual(first.popup.list.count(),2);self.assertEqual(first.badge.text(),'2')
-        first.popup.mark_all()
-        deadline=time.monotonic()+3
-        while controller.busy and time.monotonic()<deadline:self.app.processEvents();QTest.qWait(5)
-        self.assertFalse(controller.busy);self.assertTrue(first.badge.isHidden());self.assertTrue(second.badge.isHidden())
-        self.assertEqual(calls,['activate'],'Read state and opening the bell use no HTTP request')
-        QTest.keyClick(first.popup,Qt.Key_Escape)
-        self.assertFalse(first.popup.isVisible())
-        for bell in (first,second):bell.close();bell.deleteLater()
-        controller.deleteLater()
 
 if __name__=='__main__':unittest.main()

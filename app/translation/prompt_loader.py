@@ -12,7 +12,10 @@ class PromptTemplateError(RuntimeError):
     """Raised when a translation prompt template cannot be loaded or rendered."""
 
 
-def prompt_directory() -> Path:
+def prompt_directory():
+    if not __file__.endswith((".py", ".pyc")):
+        from ._studio_prompts import directory
+        return directory()
     candidates: list[Path] = []
     try:
         from runtime_paths import app_path, bundle_root, workspace_root

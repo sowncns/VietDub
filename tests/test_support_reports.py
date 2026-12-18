@@ -3,18 +3,16 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
-import time
 from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/'ui'),str(ROOT/'app'),str(ROOT)]
+sys.path[:0]=[str(ROOT/'app'),str(ROOT)]
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from services.supporter_client import SupporterClient,SupporterError
-from services.support_logs import collect_support_log,redact_log,MAX_LOG_BYTES
+from services.support_logs import collect_support_log,MAX_LOG_BYTES
 
 
 class Store:
@@ -79,71 +77,6 @@ class SupportReportTests(unittest.TestCase):
             self.assertIn('[Export] Most recent failure',value)
             self.assertNotIn('secret-value',value)
             self.assertNotIn('\ufffd',value)
-
-
-class SupportReportUiTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-        cls.app=QApplication.instance() or QApplication([])
-
-    def test_submit_is_background_retry_reuses_id_and_success_disables_duplicate_clicks(self):
-        from PySide6.QtTest import QTest
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.support_report_dialog import SupportReportDialog
-        calls=[];threads=[];main=threading.get_ident()
-        def transport(path,payload,token):
-            calls.append(copy.deepcopy(payload));threads.append(threading.get_ident());time.sleep(.05)
-            if len(calls)==1:raise SupporterError('NETWORK')
-            return {'id':payload['id']}
-        controller=SupporterController(client=SupporterClient(store=activated_store(),transport=transport))
-        controller.status={'active':True,'verified':True,'configured':True,'entitlements':['priority_support']}
-        with patch('ui.views.support_report_dialog.collect_support_log',return_value='Local test failure'):
-            dialog=SupportReportDialog(controller)
-        dialog.subject.setText('Test failure');dialog.description.setPlainText('Export fails.')
-        def submit():
-            dialog.send.click();self.assertTrue(dialog.busy);self.assertFalse(dialog.send.isEnabled())
-            deadline=time.monotonic()+3
-            while dialog.busy and time.monotonic()<deadline:self.app.processEvents();QTest.qWait(5)
-            self.assertFalse(dialog.busy)
-        submit();self.assertFalse(dialog.sent);self.assertTrue(dialog.send.isEnabled())
-        submit();self.assertTrue(dialog.sent);self.assertFalse(dialog.send.isEnabled())
-        self.assertEqual(calls[0]['id'],calls[1]['id']);self.assertNotEqual(threads[0],main)
-        self.assertIn(calls[1]['id'],dialog.message.text())
-        dialog.close();dialog.deleteLater();controller.deleteLater()
-
-    def test_no_key_or_unverified_cache_cannot_enable_send(self):
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.support_report_dialog import SupportReportDialog
-        controller=SupporterController(client=SupporterClient(store=Store(),transport=lambda *args:self.fail('Must not send')))
-        with patch('ui.views.support_report_dialog.collect_support_log',return_value='Local test failure'):
-            dialog=SupportReportDialog(controller)
-        dialog.subject.setText('Failure');dialog.description.setPlainText('Details')
-        for state in ({}, {'active':True,'verified':False,'entitlements':['priority_support']}, {'active':True,'verified':True,'entitlements':[]}):
-            controller.status=state;controller.changed.emit(state)
-            self.assertFalse(dialog.send.isEnabled());dialog.send.click()
-        dialog.close();dialog.deleteLater();controller.deleteLater()
-
-    def test_log_is_opt_in_and_unchecking_never_sends_hidden_log_text(self):
-        from PySide6.QtTest import QTest
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.support_report_dialog import SupportReportDialog
-        calls=[]
-        def transport(path,payload,token):calls.append(payload);return {'id':payload['id']}
-        controller=SupporterController(client=SupporterClient(store=activated_store(),transport=transport))
-        controller.status={'active':True,'verified':True,'configured':True,'entitlements':['priority_support']}
-        with patch('ui.views.support_report_dialog.collect_support_log',return_value='Private local log') as collect:
-            dialog=SupportReportDialog(controller)
-            collect.assert_not_called();self.assertFalse(dialog.attach_log.isChecked());self.assertTrue(dialog.log.isHidden())
-            dialog.subject.setText('Question');dialog.description.setPlainText('General contact message')
-            self.assertTrue(dialog.send.isEnabled())
-            dialog.attach_log.setChecked(True);collect.assert_called_once();self.assertEqual(dialog.log.toPlainText(),'Private local log')
-            dialog.attach_log.setChecked(False);self.assertTrue(dialog.log.isHidden())
-            dialog.send.click();deadline=time.monotonic()+3
-            while dialog.busy and time.monotonic()<deadline:self.app.processEvents();QTest.qWait(5)
-            self.assertTrue(dialog.sent);self.assertEqual(calls[0]['log_text'],'')
-            dialog.close();dialog.deleteLater()
-        controller.deleteLater()
 
 
 if __name__=='__main__':unittest.main()

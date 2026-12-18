@@ -1,6 +1,4 @@
 import io
-import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -14,13 +12,12 @@ import numpy as np
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (ROOT, ROOT / "app", ROOT / "ui"):
+for path in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(path))
 
 import preview_processor
 import video_processor
 from audio_mixer import build_voice_track_from_srt_segments, mix_audio_tracks, patch_audio_segment_inplace
-from audio_output import audio_encoding_args
 from runtime_paths import subprocess_text_kwargs
 from workflows.export_workflow import ExportWorkflow
 
@@ -159,37 +156,6 @@ class TestNativeMuxProgress(unittest.TestCase):
                 )
         self.assertNotIn(100, events)
 
-    def test_audio_profiles_apply_to_export_and_fast_preview(self):
-        from worker_adapters.preview_workers import QuickPreviewWorker
-
-        srt = self.folder / "quality.srt"
-        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nAudio quality\n", encoding="utf-8")
-        workflow = ExportWorkflow(str(self.folder))
-        for quality, expected, bitrate in (("high", (48000, 2), "256k"),
-                                            ("standard", (48000, 2), "128k"),
-                                            ("economy", (16000, 1), "64k")):
-            self.assertEqual(audio_encoding_args(quality)[-1], bitrate)
-            for mode in ("subtitle", "both"):
-                with self.subTest(quality=quality, mode=mode), redirect_stdout(io.StringIO()):
-                    output = self.folder / f"export-{mode}-{quality}.mp4"
-                    workflow.run(video_path=str(self.video), output_path=str(output), mode=mode,
-                                 audio_path=str(self.audio), srt_path=str(srt), audio_quality=quality)
-                    preview = self.folder / f"preview-{mode}-{quality}.mp4"
-                    worker = QuickPreviewWorker(
-                        str(self.video), str(preview), mode, 0, 2, srt_path=str(srt),
-                        audio_path=str(self.audio), temp_dir=str(self.folder), audio_quality=quality,
-                    )
-                    finished = MagicMock()
-                    worker.finished.connect(finished)
-                    worker.run()
-                    finished.assert_called_once_with(str(preview), "")
-                    for rendered in (output, preview):
-                        probe = subprocess.run([
-                            str(FFMPEG.with_name("ffprobe.exe")), "-v", "error", "-select_streams", "a:0",
-                            "-show_entries", "stream=sample_rate,channels", "-of", "json", str(rendered),
-                        ], check=True, capture_output=True, **subprocess_text_kwargs())
-                        stream, = json.loads(probe.stdout)["streams"]
-                        self.assertEqual((int(stream["sample_rate"]), stream["channels"]), expected)
 
     def test_stereo_mix_preserves_channel_difference_and_avoids_clipping(self):
         source = self.folder / "stereo.wav"
@@ -219,49 +185,7 @@ class TestNativeMuxProgress(unittest.TestCase):
 
 
 class TestExportQualitySelection(unittest.TestCase):
-    def test_resolution_presets_and_fast_encoder(self):
-        from PySide6.QtWidgets import QApplication
-        from ui.controllers.preview_controller import ExportSummaryDialog
-        from h264_encoding import encoder_args
-        app = QApplication.instance() or QApplication([])
-        for canvas, expected in (("source", "size:2560x1440"), ("9:16", "size:1440x2560"),
-                                 ("size:800x800", "size:800x800")):
-            dialog = ExportSummaryDialog(None, "", source_size=(1920, 1080), canvas=canvas)
-            combo = dialog.resolution_combo
-            self.assertEqual(combo.currentData()[1], expected)
-            if canvas == "source":
-                self.assertEqual([combo.itemData(i) for i in range(1, combo.count())], [
-                    ("720p", "size:1280x720", False), ("1080p", "size:1920x1080", False),
-                    ("1080p", "size:1920x1080", True), ("1440p", "size:2560x1440", False),
-                    ("2160p", "size:3840x2160", False)])
-            dialog.deleteLater()
-        app.processEvents()
-        for encoder in ("libx264", "h264_qsv", "h264_nvenc", "h264_amf"):
-            for profile in ("medium", "low"):
-                self.assertEqual(encoder_args(encoder, video_quality=profile + "_fast"),
-                                 encoder_args(encoder, fast=True, video_quality=profile))
 
-    def test_dialog_keeps_two_profiles_and_migrates_removed_settings(self):
-        from PySide6.QtWidgets import QApplication
-        from ui.controllers.preview_controller import ExportSummaryDialog
-
-        app = QApplication.instance() or QApplication([])
-        for saved, expected in (("medium", "medium"), ("low", "low"), ("high", "medium"), ("very_high", "medium")):
-            with self.subTest(saved=saved):
-                settings = MagicMock()
-                settings.value.return_value = saved
-                with patch("ui.controllers.preview_controller.QSettings", return_value=settings):
-                    dialog = ExportSummaryDialog(None, "Export test")
-                    self.assertEqual([dialog.quality_combo.itemData(i) for i in range(dialog.quality_combo.count())],
-                                     ["medium", "low"])
-                    self.assertEqual(dialog.selected_quality, expected)
-                    if saved in ("high", "very_high"):
-                        settings.setValue.assert_called_once_with("export_video_quality", "medium")
-                    dialog.quality_combo.setCurrentIndex(1)
-                    dialog._on_start()
-                    self.assertEqual(settings.setValue.call_args.args, ("export_video_quality", "low"))
-                    dialog.deleteLater()
-        app.processEvents()
 
     def test_legacy_profiles_use_balanced_encoding_on_cpu_and_gpu(self):
         for processor in (preview_processor, video_processor):

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-for folder in (PROJECT_ROOT, PROJECT_ROOT / "app", PROJECT_ROOT / "ui"):
+for folder in (PROJECT_ROOT, PROJECT_ROOT / "app"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
@@ -22,11 +22,6 @@ from app.services.project_service import ProjectService
 from app.services.workflow_runtime import WorkflowRuntime
 from app.utils.voice_preview_utils import load_manifest
 from app.workflows.voice_workflow import VoiceWorkflow
-from ui.worker_adapters.processing_workers import (
-    SegmentAudioPreviewWorker,
-    VoiceOverWorker,
-    VoiceSamplePreviewWorker,
-)
 
 
 def _write_wav(path: str, frequency: int = 240) -> str:
@@ -262,51 +257,6 @@ class TestElevenLabsWorkflowRegressions(unittest.TestCase):
             self.assertEqual(synthesize.call_args.kwargs["model_id"], "eleven_v3")
             self.assertNotIn("language", synthesize.call_args.kwargs)
 
-    def test_voice_workers_forward_target_language_and_snapshot_model(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            with patch.dict(os.environ, {"ELEVENLABS_MODEL": "eleven_v3"}), \
-                 patch("runtime_profile.is_remote_profile", return_value=False), \
-                 patch("workflows.voice_workflow.VoiceWorkflow") as workflow_cls:
-                workflow_cls.return_value.run.return_value = {
-                    "voice_track": "voice.wav", "mixed_path": "", "segments": []
-                }
-                worker = VoiceOverWorker(
-                    tmp_dir,
-                    [],
-                    tmp_dir,
-                    "",
-                    "fast",
-                    "elevenlabs:test-voice",
-                    1.0,
-                    "off",
-                    50,
-                    100,
-                    target_language="en",
-                )
-                worker.run()
-                voice_kwargs = workflow_cls.return_value.run.call_args.kwargs
-                self.assertEqual(voice_kwargs["target_language"], "en")
-                self.assertEqual(voice_kwargs["elevenlabs_model_id"], "eleven_v3")
-                self.assertEqual(worker.elevenlabs_model_id, "eleven_v3")
-
-            for worker_type, args in (
-                (SegmentAudioPreviewWorker, (tmp_dir, 0, "José", "elevenlabs:test-voice", 1.0)),
-                (VoiceSamplePreviewWorker, (tmp_dir, "José", "elevenlabs:test-voice", 1.0)),
-            ):
-                with patch.dict(os.environ, {"ELEVENLABS_MODEL": "eleven_v3"}), \
-                     patch("ui.worker_adapters.processing_workers.EngineRuntime") as engine_cls:
-                    engine = engine_cls.return_value
-                    engine.synthesize_segment.side_effect = lambda **kwargs: _write_wav(kwargs["wav_path"], 270)
-                    if worker_type is SegmentAudioPreviewWorker:
-                        worker = worker_type(*args, temp_dir=tmp_dir, cache_temp_dir=tmp_dir, target_language="en")
-                    else:
-                        worker = worker_type(*args, temp_dir=tmp_dir, target_language="en")
-                        worker._is_preview_audio_usable = MagicMock(return_value=True)
-                        worker._normalize_preview_wav = MagicMock(side_effect=lambda path, temp_dir: path)
-                    worker.run()
-                    synthesize_kwargs = engine.synthesize_segment.call_args.kwargs
-                    self.assertEqual(synthesize_kwargs["language_code"], "en")
-                    self.assertEqual(synthesize_kwargs["model_id"], "eleven_v3")
 
     def test_run_prepare_keeps_video_path_positional_and_omits_unset_model(self):
         runtime = WorkflowRuntime.__new__(WorkflowRuntime)

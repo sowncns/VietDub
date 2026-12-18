@@ -677,7 +677,7 @@ def edge_tts_to_wav(
     return convert_audio_data_to_wav(mp3_bytes, wav_path, tmp_dir=tmp_dir)
 
 
-def preload_tts_voice(voice: str, on_progress: callable = None) -> bool:
+def preload_tts_voice(voice: str, on_progress: callable = None, *, lang_to_use=None) -> bool:
     voice_to_search = str(voice).strip()
     if voice_to_search.startswith(("vieneu:", "vieneu_clone:")):
         if lang_to_use and str(lang_to_use).split("-")[0].lower() != "vi":

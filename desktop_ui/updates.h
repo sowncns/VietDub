@@ -12,7 +12,11 @@
 #include <QVersionNumber>
 
 inline QString studioWorkspace() {
+#ifdef STUDIO_PROTECTED
+    return qEnvironmentVariable("VIETDUB_WORKSPACE", QCoreApplication::applicationDirPath());
+#else
     return qEnvironmentVariable("VIETDUB_WORKSPACE", QDir::cleanPath(QString::fromUtf8(MEDIA_BIN)+"../.."));
+#endif
 }
 
 inline QString studioUpdates() {

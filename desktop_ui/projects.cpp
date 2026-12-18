@@ -22,13 +22,27 @@
 static QVariantMap readProject(QString path);
 static QString root() { return studioWorkspace(); }
 static QString codeRoot() {
+#ifdef STUDIO_PROTECTED
+    return QCoreApplication::applicationDirPath();
+#else
     return qEnvironmentVariableIsSet("VIETDUB_WORKSPACE") ? QCoreApplication::applicationDirPath() : root();
+#endif
 }
 static QString pythonExecutable() {
 #ifdef Q_OS_WIN
     return root()+"/.venv/Scripts/python.exe";
 #else
     return root()+"/.venv/bin/python";
+#endif
+}
+
+static QStringList workerArgs(const QString &argument) {
+#ifdef STUDIO_PROTECTED
+    return {"-I", "-X", "utf8", "-c",
+            "import sys; sys.path.insert(0,sys.argv.pop(1)); import worker; worker.main()",
+            codeRoot()+"/desktop_ui", argument};
+#else
+    return {"-X","utf8",codeRoot()+"/desktop_ui/worker.py",argument};
 #endif
 }
 
@@ -59,7 +73,7 @@ void Projects::refreshVoices() {
     connect(p,&QProcess::errorOccurred,p,[p](QProcess::ProcessError e) {
         if (e==QProcess::FailedToStart) p->deleteLater();
     });
-    p->start(pythonExecutable(),{"-X","utf8",codeRoot()+"/desktop_ui/worker.py","--voices"});
+    p->start(pythonExecutable(),workerArgs("--voices"));
 }
 
 void Projects::reveal(QUrl file) {
@@ -79,7 +93,7 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
         options["version"] = QCoreApplication::applicationVersion();
     }
     const bool globalTask = task == "license_install" || task == "license_status" || task == "license_activate" || task == "license_update"
-        || task == "check_api" || task == "resources" || task == "download_resource";
+        || task == "setup_resources" || task == "check_api" || task == "resources" || task == "download_resource";
     if (worker || pending || (!globalTask && current.isEmpty())) return;
     auto p = worker = new QProcess(this);
     p->setProperty("task", task);
@@ -135,7 +149,7 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
     };
     connect(p,&QProcess::finished,this,[finish](int,QProcess::ExitStatus){finish();});
     connect(p,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError e){if(e==QProcess::FailedToStart) finish();});
-    p->start(pythonExecutable(),{"-X","utf8",codeRoot()+"/desktop_ui/worker.py",result});
+    p->start(pythonExecutable(),workerArgs(result));
     p->write(QJsonDocument::fromVariant(job).toJson());
     p->closeWriteChannel();
 }

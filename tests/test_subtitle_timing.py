@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
-for folder in (ROOT, ROOT / "app", ROOT / "ui"):
+for folder in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(folder))
 from app.subtitle_timing import capture, restored, baseline, KEY
 from app.core.models.segment import Segment

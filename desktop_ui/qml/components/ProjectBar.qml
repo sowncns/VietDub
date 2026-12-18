@@ -6,6 +6,7 @@ import CapCap
 Rectangle {
     id: bar
     required property var controls
+    readonly property bool compact: width < 1320
     height: 54
     color: Theme.panel
     RowLayout {
@@ -34,7 +35,7 @@ Rectangle {
         }
         Button { implicitWidth: bar.width < 1240 ? 68 : 95; text: bar.width < 1240 ? "Bản sao" : "Lưu bản sao"; flat: true; onClicked: bar.controls.saveCopy() }
         Repeater {
-            model: bar.width >= 1200 ? ["◧", "◨"] : []
+            model: bar.width >= 1220 ? ["◧", "◨"] : []
             delegate: Button {
                 implicitWidth: 32
                 implicitHeight: 30
@@ -62,9 +63,9 @@ Rectangle {
         }
         Button {
             objectName: "manualButton"
-            text: "Chạy thủ công"
+            text: bar.compact ? "Thủ công" : "Chạy thủ công"
             enabled: !!bar.controls.project && !bar.controls.jobs.running
-            implicitWidth: 112
+            implicitWidth: bar.compact ? 84 : 112
             implicitHeight: 34
             background: Rectangle {
                 radius: 7
@@ -75,10 +76,10 @@ Rectangle {
         }
         Button {
             objectName: "automaticButton"
-            text: "▶  Chạy tự động"
+            text: bar.compact ? "▶ Tự động" : "▶  Chạy tự động"
             font.bold: true
             enabled: !!bar.controls.project && !bar.controls.jobs.running
-            implicitWidth: 124
+            implicitWidth: bar.compact ? 96 : 124
             implicitHeight: 34
             background: Rectangle { radius: 7; color: parent.down ? "#5141bd" : parent.hovered ? "#8874ff" : "#6954dc" }
             onClicked: bar.controls.pipeline.prepare()
@@ -88,7 +89,7 @@ Rectangle {
             text: "Xuất video"
             enabled: !!bar.controls.project
             onClicked: bar.controls.jobs.showTask("export")
-            implicitWidth: 106
+            implicitWidth: bar.compact ? 90 : 106
             implicitHeight: 32
             background: Rectangle { radius: 6; color: !parent.enabled ? Theme.border : parent.down ? "#194b98" : parent.hovered ? "#3376dd" : "#2462bf" }
             contentItem: Label { text: parent.text; color: parent.enabled ? "white" : Theme.muted; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }

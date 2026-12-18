@@ -344,28 +344,6 @@ class TranslationBatchCacheTests(unittest.TestCase):
         self.assertTrue(run(resumed).success)
         self.assertEqual([call["source_texts"][0] for call in resumed.calls], ["source-2", "source-4"])
 
-    def test_translation_worker_progress_counts_unique_cues_for_out_of_order_batches(self):
-        from ui.worker_adapters.processing_workers import TranslationWorker
-        from translation.models import TranslationResult
-
-        worker = TranslationWorker("", "", "en", "vi", True, provider="browser_ai", segments=self.segments)
-        progress, finished = [], []
-        worker.progress.connect(lambda count, total: progress.append((count, total)))
-        worker.finished.connect(lambda *args: finished.append(args))
-        orchestrator = MagicMock()
-
-        def translate(**options):
-            for offset in (4, 0, 4, 2):
-                options["batch_callback"](offset, self.segments[offset:offset + 2])
-            return TranslationResult(success=True, segments=self.segments, primary_provider="browser_ai")
-
-        orchestrator.translate_segments.side_effect = translate
-        orchestrator.result_to_srt.return_value = "translated SRT"
-        with patch("translation.TranslationOrchestrator", return_value=orchestrator):
-            worker.run()
-        self.assertEqual(progress, [(2, 6), (4, 6), (4, 6), (6, 6)])
-        self.assertEqual(finished, [("translated SRT", "", "")])
-
 
 if __name__ == "__main__":
     unittest.main()

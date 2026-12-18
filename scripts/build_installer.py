@@ -11,13 +11,6 @@ import sys
 import urllib.request
 from pathlib import Path
 
-if __package__:
-    from .build_nemotron_runtime import payload_present
-    from .build_speaker_identity import stage_model as stage_speaker_identity
-else:
-    from build_nemotron_runtime import payload_present
-    from build_speaker_identity import stage_model as stage_speaker_identity
-
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
@@ -74,44 +67,19 @@ def find_iscc() -> Path | None:
     return None
 
 
-def build_app(windowed: bool = True) -> bool:
-    stage_speaker_identity(ROOT_DIR)
-    if not payload_present(ROOT_DIR):
-        prepare = subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "build_nemotron_runtime.py")], cwd=ROOT_DIR)
-        if prepare.returncode:
-            return False
-    spec_file = "CapCap_gui.spec" if windowed else "CapCap.spec"
-    print(f"\n[*] Đang đóng gói ứng dụng bằng PyInstaller ({spec_file})...")
-    python_exe = sys.executable
-    cmd = [python_exe, "-m", "PyInstaller", "--clean", "-y", str(ROOT_DIR / spec_file)]
-    res = subprocess.run(cmd, cwd=str(ROOT_DIR))
-    if res.returncode != 0:
-        print(f"\n[Error] PyInstaller thất bại với mã lỗi {res.returncode}")
-        return False
-    print("\n[OK] Đóng gói ứng dụng thành công!")
-    return True
-
-
 def build_installer() -> None:
     print("=" * 60)
     print("  CapCap Installer Builder (Inno Setup)")
     print("=" * 60)
 
-    should_build_app = "--build-app" in sys.argv or "-b" in sys.argv
-    is_windowed = "--console" not in sys.argv
-
-    # 1. Kiểm tra hoặc đóng gói dist/CapCap
-    app_exe = DIST_APP_DIR / "CapCap.exe"
-    if should_build_app or not app_exe.exists() or not payload_present(DIST_APP_DIR / "_internal"):
-        if not app_exe.exists():
-            print(f"[*] Thư mục ứng dụng {DIST_APP_DIR} chưa có file CapCap.exe. Tự động đóng gói...")
-        if not build_app(windowed=is_windowed):
-            return
-
-    # Model-only packaging changes can reuse the unchanged application binary.
-    # Always verify/stage this mandatory resource before compiling the installer.
-    identity_model = stage_speaker_identity(ROOT_DIR)
-    stage_speaker_identity(DIST_APP_DIR / "_internal", source=identity_model)
+    # Build the installer only from a staged native Studio distribution.
+    required = ("capcap_ui.exe", "studio_edits.dll", ".venv/Scripts/python.exe",
+                "bin/ffmpeg/ffmpeg.exe", "bin/ffmpeg/ffprobe.exe")
+    missing = [name for name in required if not (DIST_APP_DIR / name).is_file()]
+    if missing or not list((DIST_APP_DIR / "desktop_ui").glob("worker.*.pyd")):
+        raise SystemExit("Cần chuẩn bị bản Studio Windows đầy đủ trong dist/CapCap trước khi đóng gói.")
+    if (DIST_APP_DIR / "CapCap.exe").exists() or (DIST_APP_DIR / "ui").exists():
+        raise SystemExit("Thư mục đóng gói còn chứa ứng dụng cũ. Hãy dùng thư mục sạch.")
 
     # 2. Đảm bảo có vc_redist.x64.exe
     if not ensure_vc_redist():

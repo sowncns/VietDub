@@ -189,28 +189,3 @@ def test_real_local_http_outage_then_recovery(tmp_path, monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
-
-
-def test_startup_reports_without_a_popup(tmp_path, monkeypatch):
-    import os
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
-    monkeypatch.setenv("CAPCAP_USAGE_DIR", str(tmp_path))
-    events = []
-    monkeypatch.setattr(usage.client, "record", lambda *args, **kwargs: events.append(args))
-    monkeypatch.setattr(usage.client, "kick", lambda **kwargs: None)
-    from PySide6.QtWidgets import QApplication, QMessageBox
-    from controllers.usage_controller import UsageController
-    app = QApplication.instance() or QApplication([])
-    def unexpected(*args):
-        raise AssertionError("Background reporting must not show a startup popup")
-    monkeypatch.setattr(QMessageBox, "question", unexpected)
-    existing_widgets = set(app.topLevelWidgets())
-    controller = UsageController(app)
-    app.processEvents()
-    assert set(app.topLevelWidgets()) == existing_widgets
-    assert len(events) == 1 and events[0][0] == "open"
-    assert usage.settings()["enabled"] is True
-    controller.timer.stop()
-    app.removeEventFilter(controller)
-    usage.client._session_id = ""

@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (ROOT, ROOT / 'app', ROOT / 'ui'):
+for path in (ROOT, ROOT / 'app'):
     sys.path.insert(0, str(path))
 
 from translation.context_updates import ContextRevisions, parse_batch_reply, OPEN, CLOSE
@@ -119,31 +119,6 @@ def test_partial_retranslation_cannot_overwrite_full_project_context(tmp_path):
     (tmp_path / 'analysis' / 'transcript_segments.json').write_text(json.dumps(CUES), encoding='utf-8')
     assert not ContextRevisions(CUES[:1], 'Campus', str(tmp_path)).enabled
     assert ContextRevisions(CUES, 'Campus', str(tmp_path)).enabled
-
-
-def test_editor_exposes_evidence_and_can_mark_proposals_reviewed(tmp_path):
-    import runpy
-    from PySide6.QtWidgets import QPushButton, QPlainTextEdit
-    from i18n import t
-    from services.project_service import ProjectService
-    from services.character_workspace import source_signature
-    harness = runpy.run_path(str(ROOT / 'tests/test_character_workspace.py'))
-    gui, controller, previous = harness['editor_for'](tmp_path)
-    previous.reject()
-    path = Path(controller.root()) / 'analysis' / 'translation_context.json'
-    ProjectService._write_json_atomically(str(path), {
-        'source_digest': source_signature(gui.current_segments, '', ''),
-        'review': [dict(change(), batch=1, previous='Student')], 'affected_cues': [0], 'version': 2,
-    })
-    dialog = harness['CharacterEditor'](controller)
-    assert 0 in dialog.model.pending
-    assert any('Senior' in widget.toPlainText() for widget in dialog.findChildren(QPlainTextEdit))
-    button = next(widget for widget in dialog.findChildren(QPushButton) if widget.text() == t('Mark proposals as reviewed'))
-    with patch.object(controller, 'save_editor', return_value=True):
-        button.click()
-    assert json.loads(path.read_text(encoding='utf-8'))['review'] == []
-    dialog.reject()
-    gui.deleteLater()
 
 
 def test_parallel_updates_commit_in_video_order_and_submission_is_bounded():

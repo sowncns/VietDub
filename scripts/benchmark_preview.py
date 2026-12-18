@@ -3,8 +3,7 @@
 """scripts/benchmark_preview.py
 
 Benchmark and capability probe tool for CapCap native media preview.
-Measures baseline system capability, audio/video decode, mpv DLL properties,
-and event loop / subprocess / file overhead of media preview operations.
+Reports system capabilities and optional video metadata.
 """
 
 from __future__ import annotations
@@ -21,14 +20,13 @@ import platform
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 # Ensure project directories are in sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 APP_DIR = os.path.join(PROJECT_ROOT, "app")
-UI_DIR = os.path.join(PROJECT_ROOT, "ui")
 
-for path in (PROJECT_ROOT, APP_DIR, UI_DIR):
+for path in (PROJECT_ROOT, APP_DIR):
     if path not in sys.path:
         sys.path.insert(0, path)
 
@@ -118,7 +116,7 @@ def _probe_qt_multimedia() -> Dict[str, Any]:
     }
     try:
         from PySide6.QtCore import QCoreApplication
-        from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+        from PySide6.QtMultimedia import QAudioSink, QMediaDevices
 
         # Initialize QCoreApplication if not yet created
         app = QCoreApplication.instance()
@@ -279,96 +277,6 @@ def _probe_soundfile() -> Dict[str, Any]:
     return res
 
 
-def _run_mpv_probe_worker() -> None:
-    """Internal helper executed as a separate subprocess to safely probe libmpv DLL."""
-    result: Dict[str, Any] = {
-        "dll_loaded": False,
-        "mpv_version": None,
-        "hwdec": None,
-        "hwdec_current": None,
-        "glsl_shaders_supported": False,
-        "audio_device_list": [],
-    }
-    try:
-        from ui.utils.media_backend import prepare_mpv_bundle
-        prepare_mpv_bundle()
-        import mpv
-
-        try:
-            player = mpv.MPV(vo="gpu-next,gpu,null", ao="null")
-        except Exception:
-            player = mpv.MPV(vo="null", ao="null")
-        result["dll_loaded"] = True
-        result["mpv_version"] = getattr(player, "mpv_version", "unknown")
-        result["hwdec"] = list(player.hwdec) if hasattr(player, "hwdec") else None
-
-        try:
-            result["hwdec_current"] = player["hwdec-current"]
-        except Exception:
-            result["hwdec_current"] = None
-
-        try:
-            import tempfile
-            with tempfile.NamedTemporaryFile("w", suffix=".glsl", delete=False) as tf:
-                tf.write("//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return HOOKED; }\n")
-                dummy_shader = tf.name
-            try:
-                player["glsl-shaders"] = [dummy_shader]
-                active_shaders = player["glsl-shaders"]
-                result["glsl_shaders_supported"] = isinstance(active_shaders, list) and len(active_shaders) > 0
-            finally:
-                try:
-                    os.remove(dummy_shader)
-                except Exception:
-                    pass
-        except Exception:
-            result["glsl_shaders_supported"] = False
-
-        try:
-            result["audio_device_list"] = player.audio_device_list or []
-        except Exception:
-            result["audio_device_list"] = []
-
-        player.terminate()
-    except Exception as exc:
-        result["error"] = str(exc)
-
-    print("__MPV_PROBE_RESULT__" + json.dumps(result))
-    sys.exit(0)
-
-
-def _probe_mpv_safe() -> Dict[str, Any]:
-    """Run the mpv probe in a child process to guard against native DLL crash."""
-    kwargs = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-B", __file__, "--probe-mpv-worker"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            **kwargs,
-        )
-        stdout = proc.stdout or ""
-        marker = "__MPV_PROBE_RESULT__"
-        if marker in stdout:
-            payload = stdout.split(marker, 1)[1].strip()
-            return json.loads(payload)
-        return {
-            "dll_loaded": False,
-            "exit_code": proc.returncode,
-            "error": "Probe worker exited without result marker",
-            "stderr": proc.stderr.strip() if proc.stderr else "",
-        }
-    except Exception as exc:
-        return {
-            "dll_loaded": False,
-            "error": f"Failed to spawn mpv probe worker: {exc}",
-        }
-
-
 def probe_all_capabilities() -> Dict[str, Any]:
     """Probe all system, library, device, and DLL capabilities."""
     sys_info = {
@@ -405,7 +313,6 @@ def probe_all_capabilities() -> Dict[str, Any]:
         "qt_multimedia": _probe_qt_multimedia(),
         "pyav": _probe_pyav(),
         "soundfile": _probe_soundfile(),
-        "libmpv": _probe_mpv_safe(),
     }
 
 
@@ -571,223 +478,17 @@ class IoWriteAuditor:
                 pass
 
 
-def run_baseline_benchmarks(temp_dir: str) -> Dict[str, Any]:
-    """Execute baseline measurements of the legacy audio mixing and conversion path.
-
-    1. Workload 1: Volume slider interaction (100 movements with 30ms UI debounce simulation).
-    2. Workload 2: Equal audio processing throughput (10.0 seconds of audio).
-    """
-    os.makedirs(temp_dir, exist_ok=True)
-    import numpy as np
-    import soundfile as sf
-    from app.audio_mixer import mix_audio_tracks
-
-    # Generate test audio files
-    sr = 16000
-    voice_path = os.path.join(temp_dir, "bench_voice.wav")
-    music_path = os.path.join(temp_dir, "bench_music.wav")
-
-    voice_data = (np.sin(2 * np.pi * 300 * np.linspace(0, 10, 10 * sr))).astype(np.float32) * 0.5
-    music_data = (np.sin(2 * np.pi * 150 * np.linspace(0, 10, 10 * sr))).astype(np.float32) * 0.3
-
-    sf.write(voice_path, voice_data, sr, format="WAV", subtype="PCM_16")
-    sf.write(music_path, music_data, sr, format="WAV", subtype="PCM_16")
-
-    # --- Workload 1: Volume slider interaction (100 events, 30ms UI debounce) ---
-    print("[Benchmark] Measuring legacy volume adjustments with UI debounce & overwrite (100 iterations)...")
-    volume_latencies_ms: List[float] = []
-    out_wav = os.path.join(temp_dir, "preview_mix_active.wav")
-
-    last_processed_time = 0.0
-    with SubprocessAuditor() as leg_subproc, IoWriteAuditor() as leg_io:
-        for i in range(100):
-            tts_vol = float(10 + (i % 90))
-            music_vol = float(100 - (i % 70))
-            simulated_tick_time = i * 0.015
-
-            t0 = time.perf_counter()
-            # 30ms debounce simulation or final tick
-            if (simulated_tick_time - last_processed_time >= 0.030) or (i == 99):
-                tracks = [
-                    {"path": voice_path, "start": 0.0, "end": 10.0, "volume": tts_vol, "muted": False},
-                    {"path": music_path, "start": 0.0, "end": 10.0, "source_start": 0.0, "volume": music_vol, "muted": False},
-                ]
-                mix_audio_tracks(tracks=tracks, output_wav_path=out_wav, total_duration_ms=10000)
-                last_processed_time = simulated_tick_time
-
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            volume_latencies_ms.append(elapsed_ms)
-
-    legacy_subprocesses = leg_subproc.spawned
-    legacy_files_created = list(leg_io.files_opened_for_write)
-    legacy_disk_writes = leg_io.disk_writes_count
-    legacy_bytes_written = leg_io.total_bytes_written
-
-    # Clean up generated mix files
-    for f in legacy_files_created:
-        try:
-            if os.path.exists(f):
-                os.remove(f)
-        except OSError:
-            pass
-
-    # Benchmark native in-memory volume adjustments + buffer tick
-    print("[Benchmark] Measuring native in-memory volume adjustments + audio ticks (100 iterations)...")
-    native_latencies_ms: List[float] = []
-    native_subprocesses: List[str] = []
-    native_disk_writes = 0
-    native_bytes_written = 0
-    native_files_created: List[str] = []
-
-    try:
-        from ui.utils.preview_audio import _PreviewAudioWorker
-
-        class _MockSink:
-            def bytesFree(self):
-                return 65536
-
-        class _MockIoDevice:
-            def __init__(self):
-                self.bytes_written = 0
-
-            def write(self, data):
-                self.bytes_written += len(data)
-                return len(data)
-
-        worker = _PreviewAudioWorker(sample_rate=16000, block_size=160)
-        worker._sink_sr = 48000
-        worker._sink_channels = 2
-        worker._sink_is_float = True
-        worker._is_playing = True
-        worker._sink = _MockSink()
-        worker._io_device = _MockIoDevice()
-        worker.set_tracks([
-            {"id": "voice", "path": voice_path, "start": 0.0, "end": 10.0, "volume": 100.0, "muted": False},
-            {"id": "music", "path": music_path, "start": 0.0, "end": 10.0, "source_start": 0.0, "volume": 100.0, "muted": False},
-        ])
-
-        with SubprocessAuditor() as nat_subproc, IoWriteAuditor() as nat_io:
-            for i in range(100):
-                tts_vol = float(10 + (i % 90))
-                music_vol = float(100 - (i % 70))
-                t0 = time.perf_counter()
-                worker.set_track_gain("voice", tts_vol / 100.0, False)
-                worker.set_track_gain("music", music_vol / 100.0, False)
-                worker._on_timer_tick()
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                native_latencies_ms.append(elapsed_ms)
-
-        native_subprocesses = nat_subproc.spawned
-        native_disk_writes = nat_io.disk_writes_count
-        native_bytes_written = nat_io.total_bytes_written
-        native_files_created = list(nat_io.files_opened_for_write)
-        worker.close()
-    except Exception as exc:
-        print(f"[Benchmark] Native volume benchmark skipped: {exc}")
-
-    # --- Workload 2: Equal audio processing throughput (10.0 seconds of audio) ---
-    print("[Benchmark] Measuring equal workload (10.0 seconds of audio) comparison...")
-    out_10s_wav = os.path.join(temp_dir, "workload_10s_legacy.wav")
-    with IoWriteAuditor() as eq_leg_io:
-        t0 = time.perf_counter()
-        mix_audio_tracks(
-            tracks=[
-                {"path": voice_path, "start": 0.0, "end": 10.0, "volume": 80.0, "muted": False},
-                {"path": music_path, "start": 0.0, "end": 10.0, "source_start": 0.0, "volume": 50.0, "muted": False},
-            ],
-            output_wav_path=out_10s_wav,
-            total_duration_ms=10000,
-        )
-        t_legacy_10s = (time.perf_counter() - t0) * 1000.0
-
-    legacy_10s_writes = eq_leg_io.disk_writes_count
-    legacy_10s_bytes = eq_leg_io.total_bytes_written
-    if os.path.exists(out_10s_wav):
-        try:
-            os.remove(out_10s_wav)
-        except OSError:
-            pass
-
-    t_native_10s = 0.0
-    try:
-        w_eq = _PreviewAudioWorker(sample_rate=16000, block_size=160)
-        w_eq._sink_sr = 48000
-        w_eq._sink_channels = 2
-        w_eq._sink_is_float = True
-        w_eq._is_playing = True
-        w_eq._sink = _MockSink()
-        w_eq._io_device = _MockIoDevice()
-        w_eq.set_tracks([
-            {"id": "voice", "path": voice_path, "start": 0.0, "end": 10.0, "volume": 80.0, "muted": False},
-            {"id": "music", "path": music_path, "start": 0.0, "end": 10.0, "source_start": 0.0, "volume": 50.0, "muted": False},
-        ])
-        t0 = time.perf_counter()
-        # 1000 ticks * 10ms = 10,000 ms = 10.0 seconds of audio
-        for _ in range(1000):
-            w_eq._on_timer_tick()
-        t_native_10s = (time.perf_counter() - t0) * 1000.0
-        w_eq.close()
-    except Exception as exc:
-        print(f"[Benchmark] Native 10s equal workload skipped: {exc}")
-
-    res: Dict[str, Any] = {
-        "notes": {
-            "workload_1_volume_slider": "Interactive latency during 100 volume slider changes (30ms UI debounce simulation). Legacy re-renders entire 10s timeline to disk on debounced ticks; Native updates gain parameters in memory + runs worker buffer tick.",
-            "workload_2_equal_workload_10s": "Equal audio volume throughput comparison (10.0 seconds of audio). Legacy mixes in a single batch pass to disk; Native streams 1000 blocks x 10ms in RAM.",
-            "execution_environment": "Native latency measurements reflect worker thread in-memory buffer loop with mock audio sink device (excluding OS audio driver queue buffer and hardware output latency).",
-        },
-        "legacy_volume_100_runs": {
-            "min_ms": round(min(volume_latencies_ms), 2),
-            "median_ms": round(sorted(volume_latencies_ms)[len(volume_latencies_ms) // 2], 2),
-            "p95_ms": round(percentile95(volume_latencies_ms), 2),
-            "max_ms": round(max(volume_latencies_ms), 2),
-            "total_time_s": round(sum(volume_latencies_ms) / 1000.0, 2),
-            "subprocesses_spawned_count": len(legacy_subprocesses),
-            "disk_writes_count": legacy_disk_writes,
-            "files_created_count": len(legacy_files_created),
-            "total_bytes_written": legacy_bytes_written,
-        },
-        "native_volume_100_runs": {
-            "min_ms": round(min(native_latencies_ms), 2),
-            "median_ms": round(sorted(native_latencies_ms)[len(native_latencies_ms) // 2], 2),
-            "p95_ms": round(percentile95(native_latencies_ms), 2),
-            "max_ms": round(max(native_latencies_ms), 2),
-            "total_time_s": round(sum(native_latencies_ms) / 1000.0, 2),
-            "subprocesses_spawned_count": len(native_subprocesses),
-            "disk_writes_count": native_disk_writes,
-            "files_created_count": len(native_files_created),
-            "total_bytes_written": native_bytes_written,
-        },
-        "equal_workload_10s_audio": {
-            "legacy_batch_time_ms": round(t_legacy_10s, 2),
-            "legacy_disk_writes": legacy_10s_writes,
-            "legacy_bytes_written": legacy_10s_bytes,
-            "native_streaming_time_ms": round(t_native_10s, 2),
-            "native_disk_writes": 0,
-            "native_bytes_written": 0,
-            "native_realtime_factor": round(10000.0 / max(0.001, t_native_10s), 1),
-        },
-    }
-    return res
-
-
 def main():
     parser = argparse.ArgumentParser(description="CapCap Preview Benchmark & Capability Probe")
     parser.add_argument("--probe", action="store_true", help="Probe system, libraries, devices, and DLL capabilities")
-    parser.add_argument("--probe-mpv-worker", action="store_true", help="Internal helper to safely probe mpv in a child process")
-    parser.add_argument("--capture-ui", action="store_true", help="Run baseline workload measurements on current pipeline")
     parser.add_argument("--video", type=str, default="", help="Path to benchmark video file")
     parser.add_argument("--output", type=str, default="", help="Output JSON path")
 
     args = parser.parse_args()
 
-    if args.probe_mpv_worker:
-        _run_mpv_probe_worker()
-        return
-
     results: Dict[str, Any] = {}
 
-    if args.probe or not (args.capture_ui or args.video):
+    if args.probe or not args.video:
         print("=" * 60)
         print("CapCap Native Media Preview Capability Probe")
         print("=" * 60)
@@ -801,7 +502,6 @@ def main():
         print(f"PyAV: {cap['libraries']['av']} (resampler: {cap['pyav']['resampler_usable']}, atempo: {cap['pyav']['atempo_graph_usable']})")
         print(f"SoundFile: {cap['libraries']['soundfile']} (libsndfile: {cap['soundfile']['libsndfile_version']})")
         print(f"Default Audio Device: {cap['qt_multimedia'].get('default_device')}")
-        print(f"libmpv: loaded={cap['libmpv'].get('dll_loaded')}, version={cap['libmpv'].get('mpv_version')}, glsl={cap['libmpv'].get('glsl_shaders_supported')}")
         print(f"FFmpeg CLI: usable={cap['ffmpeg_cli'].get('usable')}, path={cap['ffmpeg_cli'].get('path')}")
         print("=" * 60)
 
@@ -816,37 +516,11 @@ def main():
             aus = v_info["audio_stream"]
             print(f"Audio: {aus.get('codec')}, Sample Rate: {aus.get('sample_rate')}, Channels: {aus.get('channels')}")
 
-    if args.capture_ui:
-        print("\nRunning baseline workload measurements...")
-        temp_dir = os.path.join(PROJECT_ROOT, "temp", "benchmarks", "scratch")
-        bench = run_baseline_benchmarks(temp_dir)
-        results["baseline"] = bench
-        vol_stats = bench["legacy_volume_100_runs"]
-        nat_stats = bench.get("native_volume_100_runs", {})
-        eq_stats = bench.get("equal_workload_10s_audio", {})
-
-        print("\n[Workload 1] Volume Slider Interaction (100 events, 30ms UI debounce):")
-        print(f"  Legacy (re-renders 10s timeline to WAV on debounced ticks):")
-        print(f"    p95 latency: {vol_stats['p95_ms']} ms (min: {vol_stats['min_ms']} ms, max: {vol_stats['max_ms']} ms)")
-        print(f"    Subprocesses spawned: {vol_stats['subprocesses_spawned_count']}")
-        print(f"    Disk writes: {vol_stats.get('disk_writes_count', 0)} ({vol_stats['total_bytes_written'] / (1024 * 1024):.2f} MiB written)")
-        if nat_stats:
-            print(f"  Native in-memory (updates gain floats in RAM + 1 worker buffer tick):")
-            print(f"    p95 latency: {nat_stats['p95_ms']} ms (min: {nat_stats['min_ms']} ms, max: {nat_stats['max_ms']} ms) [worker in-memory loop]")
-            print(f"    Subprocesses spawned: {nat_stats['subprocesses_spawned_count']}")
-            print(f"    Disk writes: {nat_stats['disk_writes_count']} (0.00 MiB written)")
-
-        if eq_stats:
-            print("\n[Workload 2] Equal Audio Workload Throughput (10.0 seconds of audio):")
-            print(f"  Legacy batch mix (1 pass to WAV file): {eq_stats['legacy_batch_time_ms']} ms ({eq_stats['legacy_disk_writes']} write, {eq_stats['legacy_bytes_written'] / 1024:.1f} KiB)")
-            print(f"  Native streaming mix (1000 blocks x 10ms in RAM): {eq_stats['native_streaming_time_ms']} ms (0 writes, {eq_stats['native_realtime_factor']}x realtime)")
-
-    # Save output if specified
     out_path = args.output
     if not out_path:
         default_dir = os.path.join(PROJECT_ROOT, "temp", "benchmarks")
         os.makedirs(default_dir, exist_ok=True)
-        out_path = os.path.join(default_dir, "capabilities.json" if not args.capture_ui else "baseline.json")
+        out_path = os.path.join(default_dir, "capabilities.json")
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:

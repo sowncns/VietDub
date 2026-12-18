@@ -1,22 +1,15 @@
 # Project Structure
 
-Version 9.0.0 also includes `browser_extension/` (Manifest V3 worker, content script, popup, app-logo icons and DOM/session tests), `app/translation/providers/browser_bridge_provider.py` (localhost bridge and browser AI provider), and `app/utils/browser_extension_utils.py` (runtime file collection and frozen/source install paths). The canonical `CapCap.spec` packages only extension runtime files, excluding Node dependencies and tests.
+Version 9.0.0 also includes `browser_extension/` (Manifest V3 worker, content script, popup, app-logo icons and DOM/session tests), `app/translation/providers/browser_bridge_provider.py` (localhost bridge and browser AI provider), and `app/utils/browser_extension_utils.py` (runtime file collection and frozen/source install paths).
 
 ```text
 CapCap/
-├── ui/
-│   ├── gui.py                 # Application entry point
-│   ├── main_window.py         # Main-window behavior, adaptive layout, and signal handling
-│   ├── editor_factory.py      # Quality/Performance editor creation and close/return wiring
-│   ├── performance_editor.py  # Still preview, virtual subtitle table, layer editing
-│   ├── i18n.py                # Internationalization catalog (Vietnamese/English)
-│   ├── controllers/           # Pipeline, preview, and subtitle controllers
-│   │   └── subtitle_controller.py # Translation prompt & pronoun review dialogs
-│   ├── views/                 # Launcher, panels, preview, timeline, inspectors
-│   │   └── processing_queue.py # Queue controls, processing vs export, project transfer
-│   ├── widgets/               # Native MPV preview and custom Qt widgets
-│   ├── worker_adapters/       # QThread background worker adapters
-│   └── utils/                 # UI, media, audio engine, and settings helpers
+├── desktop_ui/
+│   ├── main.cpp               # Qt Quick application entry point
+│   ├── qml/                   # Studio screens and controls
+│   ├── projects.cpp           # Project management
+│   ├── timeline.rs            # Timeline edits
+│   └── worker.py              # Background processing
 ├── app/
 │   ├── capcut/                # CapCut STT, TTS, signing, and draft integration
 │   ├── workflows/             # Prepare, voice, and export workflows

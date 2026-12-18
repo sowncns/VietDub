@@ -15,7 +15,15 @@ from urllib.request import url2pathname
 CODE = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get("VIETDUB_WORKSPACE", CODE))
 BIN = ROOT / "bin/ffmpeg"
-sys.path[:0] = [str(CODE/"app"),str(CODE),str(ROOT/"ui"),str(ROOT)]
+sys.path[:0] = [str(CODE/"app"), str(CODE)]
+
+
+def module_file(name):
+    import sysconfig
+    suffix = ".py" if __file__.endswith(".py") else sysconfig.get_config_var("EXT_SUFFIX")
+    return CODE / "app" / (name + suffix)
+
+
 os.environ["PATH"] = str(BIN)+os.pathsep+os.environ["PATH"]
 import shutil
 
@@ -76,7 +84,9 @@ def assign_speakers(cues, turns):
 
 
 def progress(*args):
-    print("STUDIO " + " ".join(map(str,args)), flush=True)
+    message = " ".join(str(arg) for arg in args if arg is not None)
+    for line in message.splitlines():
+        print("STUDIO " + line, flush=True)
 
 
 def analyze(task, cues, job, work):
@@ -461,7 +471,7 @@ def read_ocr(job, speech_job=None):
     stat = Path(video).stat()
     smart = quality in ("standard","balanced") and opts.get("smartOCR", True)
     key = [3, smart, str(Path(video).resolve()), stat.st_size, stat.st_mtime_ns, ranges,
-           opts["source"], opts["region"], quality, Path(__file__).resolve().parents[1].joinpath("app/ocr_processor.py").stat().st_mtime_ns,
+           opts["source"], opts["region"], quality, module_file("ocr_processor").stat().st_mtime_ns,
            sorted((k,v) for k,v in os.environ.items() if k.startswith("OCR_"))]
     cache = ROOT/"temp"/"studio_ocr"/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
     if not opts.get("rescan"):
@@ -478,7 +488,7 @@ def read_ocr(job, speech_job=None):
         return False
 
     started = time.perf_counter()
-    progress("Khởi động RapidOCR ·", quality)
+    progress("Khởi động RapidOCR ·", quality, "·", opts["source"], "·", opts["region"])
     from ocr_processor import transcribe_video_ocr
     cues, frames = [], []
     offset = 0
@@ -639,13 +649,28 @@ def resource_list(requested=None):
             "gpuReason": reason}
 
 
-def download_resources(opts):
+STARTUP_MODELS = {
+    "ocr:engine": "Đọc chữ trên video · RapidOCR",
+    "sensevoice:model": "Nhận dạng lời thoại · SenseVoice",
+    "diarization:model": "Phân vai thoại · Nemotron",
+    "speaker_identity:model": "Nhận diện nhân vật · ERes2Net",
+    "voice:pack": "Giọng đọc tiếng Việt · Piper",
+    "voice:pack-en": "Giọng đọc tiếng Anh · Piper",
+    "voice:vieneu": "Tổng hợp giọng nói · VieNeu",
+}
+
+
+def download_resources(opts, *, startup=False):
     from services.resource_download_service import ResourceDownloadService
-    ids = [str(item).strip() for item in opts.get("ids", []) if str(item).strip()]
-    if not ids:
-        raise ValueError("Chưa chọn model/tài nguyên để tải.")
-    known = {item["id"]: item for item in resource_list()["resources"]}
     service = ResourceDownloadService(str(ROOT))
+    if startup:
+        known = {rid: {"name": name} for rid, name in STARTUP_MODELS.items()}
+        ids = [rid for rid in known if not service.is_resource_installed(rid)]
+    else:
+        ids = [str(item).strip() for item in opts.get("ids", []) if str(item).strip()]
+        if not ids:
+            raise ValueError("Chưa chọn model/tài nguyên để tải.")
+        known = {item["id"]: item for item in resource_list()["resources"]}
     downloaded, failed = [], []
     for index, rid in enumerate(ids, 1):
         info = known.get(rid)
@@ -671,6 +696,8 @@ def download_resources(opts):
         try:
             emit_resource(-1, "Bắt đầu tải…", "running", rid, info, index)
             service.download_resource(rid, progress_cb=report)
+            if startup and not service.is_resource_installed(rid):
+                raise RuntimeError("Tải xong nhưng chưa tìm thấy dữ liệu hợp lệ.")
             downloaded.append({"id": rid, "name": info["name"]})
             emit_resource(100, "Đã tải xong", "done", rid, info, index)
             progress(f"Đã tải xong {info['name']}")
@@ -678,7 +705,7 @@ def download_resources(opts):
             failed.append({"id": rid, "name": info["name"], "error": str(exc)[:400]})
             emit_resource(-1, str(exc)[:300], "error", rid, info, index)
             progress(f"Lỗi tải {info['name']}: {str(exc)[:200]}")
-    result = resource_list()
+    result = {} if startup else resource_list()
     result["downloaded"] = downloaded
     result["failed"] = failed
     return result
@@ -854,7 +881,7 @@ def revoice_caption(job, work):
     if name not in voice_catalog():
         raise ValueError("Giọng của nhân vật không còn có sẵn. Chọn lại giọng đọc.")
     result = WorkflowRuntime(str(ROOT)).run_voice(
-        segments=[dict(start=0, end=(end-start)/1000, text=text)], output_dir=str(work),
+        segments=[dict(start=0, end=(end-start)/1000, text=spoken_text(workspace, text))], output_dir=str(work),
         project_temp_dir=str(work/"tts"), voice_name=name, voice_speed=float(settings["speed"]),
         target_language=settings["target"], timing_sync_mode="timeline", on_progress=progress)
     clip = result["segments"][0].get("_wav_path") or result["voice_track"]
@@ -888,9 +915,8 @@ def speech_cache_path(wav, model, language, model_dir):
     with open(wav,"rb") as source:
         for chunk in iter(lambda: source.read(1024*1024),b""):
             digest.update(chunk)
-    app = Path(__file__).resolve().parents[1]/"app"
-    files = [app/"vad_processor.py", app/"native_accel.py", ROOT/"bin/silero_vad.onnx",
-             app/("sensevoice_processor.py" if model=="sensevoice" else "whisper_processor.py")]
+    files = [module_file("vad_processor"), module_file("native_accel"), ROOT/"bin/silero_vad.onnx",
+             module_file("sensevoice_processor" if model=="sensevoice" else "whisper_processor")]
     if model_dir.is_dir():
         files.extend(sorted(f for f in model_dir.iterdir() if f.is_file()))
     stamps = []
@@ -931,6 +957,7 @@ def transcribe_cached(wav, opts):
         except (OSError,ValueError):
             pass
     started = time.perf_counter()
+    progress("STT · Bắt đầu nhận dạng", model, "·", language)
     cues = transcribe_audio(wav,argument,language=language,on_progress=progress)
     if not cues:
         raise ValueError("Không tìm thấy câu nào.")
@@ -948,6 +975,40 @@ def transcribe_cached(wav, opts):
     return cues
 
 
+def spoken_text(workspace, text):
+    entries = workspace.get("pronunciations", [])
+    if not entries:
+        return text
+    from tts_processor import apply_pronunciation_dictionary
+    return apply_pronunciation_dictionary(text, {"words": entries})
+
+
+def series_voices(opts, samples):
+    from services.speaker_identity import enroll_samples, suggest_by_voice, valid_sample
+    title = opts["series"].strip().casefold()
+    if not title:
+        raise ValueError("Nhập tên bộ phim.")
+    folder = ROOT / "StudioVoiceprints"
+    path = folder / (hashlib.sha256(title.encode()).hexdigest() + ".json")
+    data = json.loads(path.read_text(encoding="utf8")) if path.exists() else {"characters": {}}
+    if opts.get("confirm"):
+        mapping = opts["confirm"]
+        if not mapping or not all(name.strip() and valid_sample(samples.get(key)) for key, name in mapping.items()):
+            raise ValueError("Chọn mẫu và nhập tên nhân vật.")
+        for name in mapping.values():
+            data["characters"].setdefault(name, {})
+        data = enroll_samples(data, mapping, samples)
+        folder.mkdir(parents=True, exist_ok=True)
+        pending = path.with_suffix("." + uuid.uuid4().hex + ".tmp")
+        pending.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+        pending.replace(path)
+        return {"confirmed": mapping, "message": "Đã lưu mẫu giọng cho bộ phim."}
+    if not samples:
+        raise ValueError("Cần ít nhất 2 giây thoại riêng cho mỗi người. Hãy phân vai trước.")
+    return {"samples": samples, "matches": suggest_by_voice(samples, data),
+            "message": "Kiểm tra tên và chọn những mẫu muốn lưu."}
+
+
 def recognize_speech(job, work, cues=None):
     task,opts,video = job["task"],job["options"],job["video"]
     wav = str(work/"audio.wav")
@@ -963,6 +1024,15 @@ def recognize_speech(job, work, cues=None):
                 break
         else:
             raise ValueError("Âm thanh hoàn toàn im lặng.")
+    if task == "identity":
+        from services.speaker_identity import SpeakerIdentityService
+        progress("Nhận diện giọng ·", len(cues), "câu thoại")
+        def report(stage, done, total):
+            label = {"download":"Tải mô hình", "extract":"Trích mẫu giọng", "cache":"Đọc mẫu đã lưu"}.get(stage, stage)
+            progress(f"{label} · {done}/{total}")
+        samples = SpeakerIdentityService().extract(wav, cues, work, progress=report)
+        progress("Đối chiếu", len(samples), "mẫu giọng với bộ phim")
+        return series_voices(opts, samples)
     if task != "speakers":
         cues = transcribe_cached(wav,opts)
     if task=="speakers" or (task=="stt" and opts.get("diarize")):
@@ -995,6 +1065,8 @@ def run_task(job, work):
             return {"licenseRequired": True, "error": grant.get("error") or grant["message"]}
     if task == "check_api":
         return check_api(opts)
+    if task == "setup_resources":
+        return download_resources({}, startup=True)
     if task == "resources":
         return resource_list(opts.get("device"))
     if task == "download_resource":
@@ -1015,6 +1087,12 @@ def run_task(job, work):
     video = job["video"]
     rows = subtitle_rows(job)
     cues = [dict(start=r["begin"]/1000,end=r["finish"]/1000,text=r["caption"],speaker=r.get("speaker","")) for r in rows]
+    if task == "identity":
+        if opts.get("confirm"):
+            return series_voices(opts, opts["samples"])
+        if not any(c["speaker"] for c in cues):
+            raise ValueError("Hãy phân vai thoại và áp dụng trước khi nhận diện.")
+        return recognize_speech(job, work, cues)
     provider = opts.get("provider","")
     if provider in API_PRESETS:
         if not opts.get("key","").strip() or not opts.get("model","").strip():
@@ -1124,9 +1202,11 @@ def run_task(job, work):
         if name not in catalog:
             raise ValueError("Không tìm thấy giọng đã chọn.")
         for cue in cues:
+            cue["text"] = spoken_text(job.get("workspace", {}), cue["text"])
             assigned = job.get("workspace",{}).get("profiles",{}).get(cue["speaker"],{}).get("voice")
             if assigned and assigned in catalog:
                 cue["voice_name"] = assigned
+        progress("Tạo giọng ·", len(cues), "câu ·", len(job.get("workspace", {}).get("pronunciations", [])), "mục từ điển")
         result = WorkflowRuntime(str(ROOT)).run_voice(segments=cues,output_dir=str(work),project_temp_dir=str(work/"tts"),
             voice_name=name,voice_speed=float(opts["speed"]),target_language=opts.get("target","vi"),
             timing_sync_mode=opts.get("sync","off"),on_progress=progress)
@@ -1140,7 +1220,8 @@ def run_task(job, work):
     return {"cues":cues}
 
 
-if __name__=="__main__":
+def main():
+    request = {}
     if sys.argv[1]=="--voices":
         print(json.dumps(voice_catalog()))
         sys.exit(0)
@@ -1150,8 +1231,12 @@ if __name__=="__main__":
         result = run(request,target.parent)
     except Exception as exc:
         detail = str(exc)
-        secret = globals().get("request",{}).get("options",{}).get("key","").strip()
+        secret = request.get("options",{}).get("key","").strip()
         if secret:
             detail = detail.replace(secret,"***")
         result = {"error":detail[:500] or type(exc).__name__}
     target.write_text(json.dumps(result,ensure_ascii=False),encoding="utf8")
+
+
+if __name__ == "__main__":
+    main()

@@ -9,7 +9,7 @@ else()
     set(rust_edit_args)
 endif()
 add_custom_command(OUTPUT "${edit_object}"
-    COMMAND "${RUSTC}" ${rust_edit_args} --crate-type cdylib -C panic=abort -O
+    COMMAND "${RUSTC}" ${rust_edit_args} --crate-type cdylib -C panic=abort -C strip=symbols -O
         "${CMAKE_CURRENT_SOURCE_DIR}/timeline.rs" -o "${edit_object}"
     DEPENDS timeline.rs VERBATIM)
 add_custom_target(build_edits DEPENDS "${edit_object}")
@@ -25,7 +25,15 @@ qt_add_executable(capcap_ui main.cpp projects.cpp projects.h)
 set(VIETDUB_VERSION "${PROJECT_VERSION}" CACHE STRING "Studio release version")
 set_target_properties(capcap_ui PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE INSTALL_RPATH "$ORIGIN")
 target_compile_definitions(capcap_ui PRIVATE STUDIO_VERSION="${VIETDUB_VERSION}")
-target_compile_definitions(capcap_ui PRIVATE MEDIA_BIN="${CMAKE_CURRENT_SOURCE_DIR}/../bin/ffmpeg/")
+option(STUDIO_PROTECTED "Load compiled worker modules and omit QML source" OFF)
+if(STUDIO_PROTECTED)
+    target_compile_definitions(capcap_ui PRIVATE STUDIO_PROTECTED)
+    if(NOT MSVC)
+        target_link_options(capcap_ui PRIVATE -s)
+    endif()
+else()
+    target_compile_definitions(capcap_ui PRIVATE MEDIA_BIN="${CMAKE_CURRENT_SOURCE_DIR}/../bin/ffmpeg/")
+endif()
 set(ui_files
         qml/Main.qml
         qml/components/Pipeline.qml
@@ -44,9 +52,13 @@ set(ui_files
         qml/components/LicenseDialog.qml
         qml/components/Jobs.qml
         qml/components/Resources.qml
+        qml/components/StartupSetup.qml
         qml/components/ApiFields.qml
         qml/components/Timeline.qml
 )
+if(STUDIO_PROTECTED)
+    set_source_files_properties(${ui_files} PROPERTIES QT_DISCARD_FILE_CONTENTS TRUE)
+endif()
 foreach(file IN LISTS ui_files)
     get_filename_component(name "${file}" NAME)
     set_source_files_properties("${file}" PROPERTIES QT_RESOURCE_ALIAS "${name}")

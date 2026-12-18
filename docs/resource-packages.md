@@ -82,6 +82,5 @@ tác sao chép/đổi tên. Dọn thư mục tạm có ngân sách thử lại r
 vẫn không dọn được thì ghi đường dẫn và giữ nguyên lỗi gốc trong log, không
 che lỗi hoàn tất gói bằng lỗi xóa một file WAV. Worker ghi đầy đủ traceback.
 
-Triển khai: `app/services/resource_package.py`,
-`ui/controllers/resource_export_controller.py`. Kiểm tra tại
-`tests/test_resource_package.py` và bài GUI của `test_capcut_draft_export.py`.
+Mã xử lý nằm trong `app/services/resource_package.py` và được kiểm thử tại
+`tests/test_resource_package.py`.

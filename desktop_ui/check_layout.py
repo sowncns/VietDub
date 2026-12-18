@@ -4,11 +4,15 @@ import json
 import shutil
 import sys
 import ctypes
+import wave
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
+from statistics import median
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
-os.environ["QT_QPA_FONTDIR"] = str(Path(os.environ["WINDIR"]) / "Fonts")
+if "WINDIR" in os.environ:
+    os.environ["QT_QPA_FONTDIR"] = str(Path(os.environ["WINDIR"]) / "Fonts")
+os.environ.setdefault("TEMP", gettempdir())
 os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
 os.environ.setdefault("QSG_RHI_BACKEND", "software")
 from PySide6.QtCore import Qt, QPoint, QObject, QUrl, Slot, Signal, Property
@@ -25,6 +29,10 @@ class EditStore(QObject):
     translationPresets = Property("QVariantList", lambda self: json.loads(
         (Path(__file__).resolve().parents[1]/"app/translation/prompts/translation_prompt_presets.json").read_text(encoding="utf8")),constant=True)
     memory = {}
+    @Slot(str, result=QUrl)
+    def localFileUrl(self, path):
+        return QUrl.fromLocalFile(path)
+
     @Slot(result="QVariantMap")
     def readMemory(self):
         return self.memory
@@ -38,6 +46,10 @@ class EditStore(QObject):
             else:
                 self.memory.pop(change["key"],None)
         return True
+    resourceProgress = Signal("QVariantMap")
+    @Slot()
+    def refreshVoices(self):
+        self.refreshed = True
     progress = Signal(str)
     completed = Signal("QVariantMap")
     catalog = Property("QVariantMap", lambda self: {"test": "Giọng thử"}, constant=True)
@@ -66,7 +78,8 @@ class EditStore(QObject):
 
     @Slot("QVariantList", int, int, int, int, result="QVariantList")
     def edit(self, rows, limit, op, index, value):
-        library = Path(os.environ["LOCALAPPDATA"]) / "CapCapQt/build-studio/studio_edits.dll"
+        library = (Path(os.environ["LOCALAPPDATA"]) / "CapCapQt/build-studio/studio_edits.dll"
+                   if os.name == "nt" else Path(os.getenv("STUDIO_EDITS_LIB", Path.home() / "CapCap/build-studio/libstudio_edits.so")))
         edit = ctypes.CDLL(str(library)).edit_clips
         edit.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_size_t, ctypes.c_int,
                          ctypes.c_int, ctypes.c_size_t, ctypes.c_int]
@@ -123,6 +136,12 @@ with TemporaryDirectory() as root:
         print(width, height, "OK")
     if len(sys.argv) > 1:
         source = Path(sys.argv[1]).resolve(strict=True)
+        voice_file = str(Path(root) / "voice.wav")
+        manual_file = str(Path(root) / "manual.wav")
+        for path in (voice_file, manual_file):
+            with wave.open(path, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(bytes(32000))
         player = window.findChild(QMediaPlayer, "studioPlayer")
         audio = window.findChild(QAudioOutput, "studioSound")
         devices = window.findChild(QObject, "outputDevices")
@@ -332,7 +351,7 @@ with TemporaryDirectory() as root:
         window.editDialogue(False,0)
         assert len(store.saved)==4 and store.saved[0]["caption"]=="Chào Studio"
         jobs = window.findChild(QObject,"studioJobs")
-        for task in ("ocr","stt","translate","voice","summary","review","export","draft","mux","join","split","speakers","clone"):
+        for task in ("ocr","stt","translate","voice","summary","review","export","draft","mux","join","split","speakers","clone","dictionary","identity"):
             jobs.showTask(task)
             QTest.qWait(35)
             assert jobs.property("visible") and jobs.property("task")==task
@@ -353,7 +372,10 @@ with TemporaryDirectory() as root:
         shot = window.grabWindow()
         scale = shot.devicePixelRatio()
         for pos in (origin + QPoint(140, 15), row + QPoint(110, 0)):
-            assert shot.pixelColor(int(pos.x()*scale), int(pos.y()*scale)).lightness() < 125
+            # Sample the background across the row, avoiding font-dependent glyph pixels.
+            y = int(pos.y()*scale)
+            assert median(shot.pixelColor(int((origin.x()+x)*scale), y).lightness()
+                          for x in range(8, int(source_box.width())-8, 3)) < 125
         shot.copy(int(origin.x()*scale), int(origin.y()*scale), int(source_box.width()*scale), int(300*scale)).save(
             str(Path(os.environ["TEMP"]) / "studio-language.png"))
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, row)
@@ -430,13 +452,13 @@ with TemporaryDirectory() as root:
         for task, result in [
             ("stt", dict(cues=[dict(start=0,end=1,text="Hello")])),
             ("translate", dict(cues=[dict(start=0,end=1,text="Xin chào")])),
-            ("voice", dict(path="voice.wav")),
+            ("voice", dict(path=voice_file)),
             ("export", dict(path="out.mp4")),
         ]:
             assert store.calls[-1][0] == task,store.calls
             store.completed.emit(result)
             QTest.qWait(50)
-        assert store.calls[-1][1]["voice"] == "voice.wav"
+        assert store.calls[-1][1]["voice"] == voice_file
         assert [r["caption"] for r in store.saved] == ["Hello","Xin chào"]
         assert store.saved[1]["subtitleTrack"] == 4
         assert not pipeline.property("active")
@@ -547,11 +569,11 @@ with TemporaryDirectory() as root:
         assert len(store.calls)==start_count+2 and not pipeline.property("active")
         run_manual(3)
         assert store.calls[-1][0]=="voice"
-        store.completed.emit(dict(path="manual.wav"))
+        store.completed.emit(dict(path=manual_file))
         QTest.qWait(100)
         assert len(store.calls)==start_count+3 and not pipeline.property("active")
         run_manual(4)
-        assert store.calls[-1][0]=="export" and store.calls[-1][1]["voice"]=="manual.wav"
+        assert store.calls[-1][0]=="export" and store.calls[-1][1]["voice"]==manual_file
         assert len({item[1]["runId"] for item in store.calls[start_count:]})==1
         store.completed.emit(dict(path="manual.mp4"))
         QTest.qWait(100)
@@ -563,6 +585,7 @@ with TemporaryDirectory() as root:
         jobs.setProperty("task","ocr")
         jobs.setProperty("sourceIndex",2)
         def ocr():
+            jobs.run("")
             store.completed.emit(dict(cues=[dict(start=0,end=3,text=store.memory.get("OCR en:Welcom","Welcom"),memoryKey="OCR en:Welcom")]))
             jobs.applyCues(True)
             QTest.qWait(80)
@@ -583,6 +606,7 @@ with TemporaryDirectory() as root:
         ocr()
         assert store.saved[1]["caption"] == "Welcome"
         jobs.setProperty("task","translate")
+        jobs.run("")
         pair = "en → vi:Welcome"
         store.completed.emit(dict(cues=[dict(text="Xin chào",memoryKey=pair)]*2,
                                   learned=[dict(key=pair,text="Xin chào")]))
@@ -610,4 +634,46 @@ with TemporaryDirectory() as root:
             QTest.qWait(75)
             assert export.mapToScene(QPoint(int(export.width()), 0)).x() <= width
         print("Automatic steps, result transfer, log, cancel, error stop and toolbar OK")
+    store = EditStore()
+    store.calls = []
+    window.setProperty("store", store)
+    jobs = window.findChild(QObject, "studioJobs")
+    for task in ("dictionary", "identity", "ocr"):
+        jobs.showTask(task)
+        QTest.qWait(40)
+        assert jobs.property("visible") and jobs.property("task") == task
+    jobs.run("")
+    window.minimizeJob(jobs)
+    QTest.qWait(60)
+    assert jobs.property("running") and not jobs.property("visible")
+    window.openLog()
+    store.progress.emit("OCR: 42% (42/100 frames)")
+    QTest.qWait(60)
+    assert jobs.property("exportPercent") == 42 and window.property("logVisible")
+    store.completed.emit(dict(cues=[dict(start=0,end=1,text="OCR")]))
+    window.findChild(QObject, "largeLog").close()
+    QTest.qWait(80)
+    assert jobs.property("visible") and not jobs.property("running")
+    assert "42/100" in jobs.property("historyText")
+    jobs.close()
+    print("Hide, live log and restore OK")
+    setup = window.findChild(QObject,"startupSetup")
+    setup.begin()
+    QTest.qWait(60)
+    assert store.calls[-1][0]=="setup_resources" and setup.property("visible")
+    store.resourceProgress.emit(dict(index=2,total=4,name="SenseVoice",percent=50,message="Downloading..."))
+    QTest.qWait(50)
+    assert setup.property("fraction")==0.375
+    store.completed.emit(dict(_task="setup_resources",failed=[dict(name="SenseVoice",error="offline")]))
+    assert "offline" in setup.property("errorText")
+    setup.begin()
+    store.completed.emit(dict(_task="setup_resources",downloaded=[dict(id="sensevoice:model")]))
+    QTest.qWait(60)
+    assert store.refreshed and not setup.property("visible")
+    setup.begin()
+    setup.skip()
+    store.completed.emit(dict(_task="setup_resources",error="Đã hủy"))
+    QTest.qWait(60)
+    assert not setup.property("visible")
+    print("Startup model installation, progress, retry and skip OK")
     window.close()

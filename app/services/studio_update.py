@@ -1,4 +1,6 @@
 """Stage a signed VietDub desktop release in a new, private directory."""
+from contextlib import contextmanager
+from urllib.parse import urlsplit
 import hashlib
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import re
 import shutil
 import stat
 import sys
+import sysconfig
 import tempfile
 import zipfile
 
@@ -18,8 +21,14 @@ LIMIT = 256 * 1024 * 1024
 
 def unpack(archive, dest):
     binary, library = ("capcap_ui.exe", "studio_edits.dll") if sys.platform == "win32" else ("capcap_ui", "libstudio_edits.so")
-    required = {binary, library, "desktop_ui/worker.py", "app/services/studio_license.py",
-                "app/services/studio_update.py", "app/runtime_paths.py"}
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    required = {binary, library, "app/translation/prompts/translation_prompt_presets.json",
+                "app/voice_download_catalog.json", "app/voice_preview_catalog.json",
+                "app/voice_preview_catalog.release.json"}
+    required.update(module + suffix for module in (
+        "desktop_ui/worker", "app/services/studio_license", "app/services/studio_update",
+        "app/runtime_paths", "app/translation/_studio_prompts"))
+    native = re.compile(r"app/(?:[A-Za-z_]\w*/)*[A-Za-z_]\w*" + re.escape(suffix))
     seen = set()
     with zipfile.ZipFile(archive) as bundle:
         entries = bundle.infolist()
@@ -27,7 +36,7 @@ def unpack(archive, dest):
             raise ValueError("Gói cập nhật quá lớn.")
         for entry in entries:
             name = entry.filename
-            if (name not in required and not re.fullmatch(r"app/(?:[\w-]+/)*[\w.-]+\.(?:py|json|md)", name)
+            if (name not in required and not native.fullmatch(name)
                     or stat.S_ISLNK(entry.external_attr >> 16) or name.casefold() in seen):
                 raise ValueError("Cấu trúc ZIP không hợp lệ.")
             seen.add(name.casefold())
@@ -35,9 +44,40 @@ def unpack(archive, dest):
             target.parent.mkdir(parents=True, exist_ok=True)
             with bundle.open(entry) as src, target.open("xb") as out:
                 shutil.copyfileobj(src, out)
-        if not required <= seen:
+        if not {name.casefold() for name in required} <= seen:
             raise ValueError("Thiếu thành phần trong gói VietDub.")
     (dest/binary).chmod(0o700)
+
+
+@contextmanager
+def download(url):
+    """Allow a single CDN hop only for a signed GitHub release asset URL."""
+    source = urlsplit(url)
+    if source.scheme != "https" or not source.hostname or source.username is not None:
+        raise ValueError("Cần liên kết HTTPS hợp lệ.")
+    options = dict(stream=True, timeout=(8, 30), allow_redirects=False)
+    if source.netloc != "github.com":
+        with requests.get(url, **options) as reply:
+            yield reply
+        return
+    if not re.fullmatch(r"/[\w.-]+/[\w.-]+/releases/download/[^/]+/[^/]+\.zip", source.path):
+        raise ValueError("Cần liên kết tệp ZIP trong GitHub Releases.")
+    with requests.Session() as client:
+        # Public assets must also work without the user's GitHub credentials.
+        client.trust_env = False
+        with client.get(url, **options) as first:
+            if first.status_code not in (301, 302, 303, 307, 308):
+                yield first
+                return
+            location = first.headers.get("Location", "")
+            target = urlsplit(location)
+            if target.scheme != "https" or target.netloc not in (
+                "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+                "github-releases.githubusercontent.com"
+            ):
+                raise ValueError("GitHub chuyển hướng đến địa chỉ không được hỗ trợ.")
+        with client.get(location, **options) as reply:
+            yield reply
 
 
 def stage(opts, progress):
@@ -50,9 +90,9 @@ def stage(opts, progress):
     try:
         archive = dest/"download.zip"
         digest = hashlib.sha256()
-        with requests.get(info["url"], stream=True, timeout=(8,30), allow_redirects=False) as reply:
+        with download(info["url"]) as reply:
             if reply.status_code != 200:
-                raise ValueError("Cần liên kết HTTPS trực tiếp tới gói ZIP.")
+                raise ValueError(f"Không tải được ZIP (HTTP {reply.status_code}). Kiểm tra quyền tải công khai.")
             size = int(reply.headers.get("Content-Length",0))
             if size > LIMIT:
                 raise ValueError("Gói tải vượt giới hạn 256 MB.")

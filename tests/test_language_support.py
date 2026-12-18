@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (ROOT, ROOT / "app", ROOT / "ui"):
+for path in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(path))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,16 +17,9 @@ from language_support import (
 from translation.prompt_loader import render_preset_prompt
 from translation.prompt_builder import build_translation_messages
 from translation.context_analyzer import learn_dialogue_context
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QWidget
-from ui.main_window import VideoTranslatorGUI
 
 
 class LanguageSupportTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-        cls.app._capcap_test_mode = True
-
     def test_all_requested_languages_have_input_output_and_preview(self):
         requested = {"ko", "ja", "th", "ru", "fr", "de"}
         self.assertTrue(requested <= {code for _, code in LANGUAGES})
@@ -54,21 +47,6 @@ class LanguageSupportTests(unittest.TestCase):
         self.assertFalse(voice_matches_language({"provider": "piper", "language": "vi"}, "ko"))
         self.assertFalse(voice_matches_language({"provider": "vieneu", "language": "multilingual"}, "de"))
 
-    def test_native_engine_selector_switches_and_restores_choices(self):
-        host = QWidget()
-        host.voice_engine_combo = QComboBox(host)
-        host.voice_engine_combo.addItem("Piper Voice", "piper")
-        host.voice_catalog_entries_all = [{"provider": "capcut", "language": "ja"}]
-        host.log = MagicMock()
-        try:
-            for target in ("ko", "ja", "th", "ru", "fr", "de", "vi", "en"):
-                host.get_target_language_code = lambda code=target: code
-                VideoTranslatorGUI._refresh_language_voice_engines(host)
-                actual = [host.voice_engine_combo.itemData(i) for i in range(host.voice_engine_combo.count())]
-                self.assertEqual(actual, [key for _, key in available_voice_engines(target, host.voice_catalog_entries_all)])
-                self.assertIn(host.voice_engine_combo.currentData(), actual)
-        finally:
-            host.deleteLater()
 
     def test_sensevoice_rejects_unsupported_instead_of_treating_it_as_chinese(self):
         from sensevoice_processor import _lang_code
@@ -78,22 +56,6 @@ class LanguageSupportTests(unittest.TestCase):
         for code in ("ja", "ko", "zh", "en", "auto"):
             self.assertEqual(_lang_code(code), code)
 
-    def test_range_dialog_filters_sensevoice_for_each_new_language(self):
-        host = QWidget()
-        host.current_segments = []
-        host.settings = MagicMock()
-        host.settings.value.return_value = "rapidocr"
-        host.get_transcription_engine = lambda: "sensevoice"
-        host.get_whisper_model_name = lambda: "base"
-        try:
-            for language in ("ko", "ja", "th", "ru", "fr", "de"):
-                host.get_source_language_code = lambda code=language: code
-                with patch.object(QDialog, "exec", return_value=QDialog.Accepted):
-                    result = VideoTranslatorGUI._show_range_transcription_dialog(host, (0.0, 5.0))
-                self.assertEqual(result["engine"], "sensevoice" if language in {"ko", "ja"} else "whisper")
-                self.assertEqual(result["language"], language)
-        finally:
-            host.deleteLater()
 
     def test_elevenlabs_requires_supported_model_for_thai(self):
         self.assertFalse(elevenlabs_supports_language("eleven_turbo_v2_5", "th"))

@@ -1,5 +1,4 @@
 import hashlib
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -10,7 +9,7 @@ import numpy as np
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "ui"), str(ROOT / "app"), str(ROOT)]
+sys.path[:0] = [str(ROOT / "app"), str(ROOT)]
 from app.audio_mixer import trim_tts_boundary_silence
 from app.workflows.voice_workflow import VoiceWorkflow
 
@@ -125,35 +124,6 @@ class BoundaryCleanupTests(unittest.TestCase):
             old = service.build_voice_signature([segment])
         self.assertNotEqual(old, service.build_voice_signature([segment]))
         self.assertEqual(before, segment_cache_key(**key_args))
-
-    def test_single_cue_regeneration_returns_cleaned_audio_and_keeps_raw_manifest(self):
-        from app.services.engine_runtime import EngineRuntime
-        from ui.worker_adapters.processing_workers import SegmentAudioPreviewWorker
-        from app.utils.voice_preview_utils import load_manifest
-        engine = EngineRuntime()
-        raw_hashes = {}
-        def fake_synthesize(**kwargs):
-            path = Path(kwargs["wav_path"])
-            sf.write(path, np.concatenate([self.silence(.8), self.tone(.5), self.silence(.9)]), self.sr)
-            raw_hashes[str(path)] = hashlib.sha256(path.read_bytes()).digest()
-            return str(path)
-        engine.synthesize_segment = fake_synthesize
-        results = []
-        with patch("ui.worker_adapters.processing_workers.EngineRuntime", return_value=engine), \
-             patch("requests.sessions.Session.request", side_effect=AssertionError("No API calls")):
-            worker = SegmentAudioPreviewWorker(str(self.root), 0, "テスト", "ngochuyen", 1.,
-                                              temp_dir=str(self.root / "preview"), cache_temp_dir=str(self.root / "cache"),
-                                              target_language="ja")
-            worker.finished.connect(lambda *args: results.append(args))
-            worker.run()
-        self.assertTrue(results)
-        index, output, error = results[0]
-        self.assertFalse(error, error)
-        self.assertEqual(index, 0)
-        self.assertLess(sf.info(output).duration, 1.)
-        raw = load_manifest(str(self.root / "cache"))["segments"]["0"]["wav_path"]
-        self.assertNotEqual(raw, output)
-        self.assertEqual(hashlib.sha256(Path(raw).read_bytes()).digest(), raw_hashes[raw])
 
 
 if __name__ == "__main__":

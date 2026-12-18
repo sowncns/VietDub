@@ -281,7 +281,7 @@ def apply_timewarp_to_video_clip(
                 for p in chunk_parts
             ]
             chunk_min_src = min(src_starts)
-            chunk_max_src = max([chunk_min_src + frame_window, *src_ends])
+            chunk_max_src = max(chunk_min_src + frame_window, max(src_ends))
             seek_s = max(0.0, chunk_min_src - 3.0)
             read_dur = max(2.0, (chunk_max_src - seek_s) + 5.0)
 

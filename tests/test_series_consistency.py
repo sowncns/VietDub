@@ -4,19 +4,16 @@ import json
 import os
 from pathlib import Path
 import sys
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(directory))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidgetItem, QWidget
 
-from services.character_workspace import guidance, load_workspace, save_workspace
+from services.character_workspace import guidance, save_workspace
 from services.gui_project_bridge import GUIProjectBridge
 from services.project_service import ProjectService
 from services.series_consistency import (
@@ -36,10 +33,7 @@ from services.series_memory import (
     suggest_links,
 )
 from subtitle_builder import generate_srt
-from ui.controllers.character_controller import CharacterController
-from ui.widgets.series_memory_dialog import SeriesMemoryDialog
 
-APP = QApplication.instance() or QApplication([])
 
 
 def _build_series(tmp_path):
@@ -122,55 +116,6 @@ def _create_disk_episode(
         state.set_setting(key, deepcopy(value))
     project_service.save_project(state)
     return project_service.load_project(project_service.project_file(state.project_root)), srt_path, video_path
-
-
-def _make_gui_host(
-    tmp_path: Path,
-    state,
-    transcript_rows: list[dict],
-    translated_rows: list[dict],
-    srt_path: str = "",
-    *,
-    source_language: str = "zh",
-    target_language: str = "vi",
-):
-    gui = QWidget()
-    gui.workspace_root = str(tmp_path)
-    gui.project_service = ProjectService(str(tmp_path))
-    gui.current_project_state = state
-    gui.current_segments = deepcopy(transcript_rows)
-    gui.current_translated_segments = deepcopy(translated_rows)
-    gui.last_translated_srt_path = srt_path
-    gui.get_source_language_code = lambda: source_language
-    gui.get_target_language_code = lambda: target_language
-    gui.get_transcription_engine = lambda: "whisper"
-    gui._speaker_voice_assignments = lambda: gui.current_project_state.settings.get(
-        "speaker_voice_assignments", {}
-    )
-    gui.result_review_controller = MagicMock()
-    gui.refresh_ui_state = MagicMock()
-    gui.persist_current_timeline_project_data = MagicMock()
-    gui.sync_segment_editor_rows = MagicMock()
-    gui.schedule_live_subtitle_preview_refresh = MagicMock()
-
-    def _persist_translation_project_data(rows, out_srt=""):
-        bridge = GUIProjectBridge(gui.project_service)
-        ctx = bridge.load_context(gui.current_project_state)
-        base_models = ctx["current_segment_models"] or ctx["current_translated_segment_models"]
-        models = bridge.persist_translation(
-            gui.current_project_state,
-            base_models,
-            deepcopy(rows),
-            srt_path=out_srt,
-        )
-        if out_srt:
-            generate_srt(models, out_srt)
-        # Simulate real GUI recomputing translation_signature during persist.
-        gui.current_project_state.set_setting("translation_signature", "recomputed-translation-sig")
-
-    gui.persist_translation_project_data = _persist_translation_project_data
-    controller = CharacterController(gui)
-    return gui, controller
 
 
 # ---------------------------------------------------------------------------
@@ -664,119 +609,6 @@ def test_concurrent_edit_protection_skips_modified_disk_and_open_episodes(tmp_pa
     assert open_translated[0]["text"] == "Lam Phong bản đang mở mới."
 
 
-def test_open_episode_live_integration_and_restore_with_character_controller(tmp_path):
-    _, series, char_ids, _ = _build_series(tmp_path)
-    transcript = [
-        {"start": 0.0, "end": 1.0, "text": "一", "speaker": "SPEAKER_00"},
-        {"start": 1.0, "end": 2.0, "text": "二", "speaker": "SPEAKER_00"},
-    ]
-    translated = [
-        {
-            "start": 0.0,
-            "end": 1.0,
-            "text": "Lam Phong lên đường.",
-            "subtitle_vi": "Lam Phong lên đường.",
-            "final_text": "Lam Phong lên đường.",
-            "dubbing_vi": "dub old",
-            "tts_group_id": "grp-open",
-            "_wav_path": "audio/tts_segments/o0.wav",
-            "pre_speed_ratio": 1.1,
-            "voice_edited": True,
-            "manual_highlights": ["Lam Phong", "đường"],
-        },
-        {
-            "start": 1.0,
-            "end": 2.0,
-            "text": "Chúc may mắn.",
-            "tts_group_id": "grp-open",
-            "_wav_path": "audio/tts_segments/o1.wav",
-            "pre_speed_ratio": 1.2,
-            "voice_edited": True,
-        },
-    ]
-    ep_state, srt_path, _ = _create_disk_episode(
-        tmp_path,
-        "ep_live.mp4",
-        transcript,
-        translated,
-        mode="both",
-        series=series,
-        mapping={"SPEAKER_00": char_ids["lam"]},
-        settings={
-            "voice_signature": "v-sig",
-            "translation_signature": "t-sig",
-            "character_voice_dirty_cues": [9],
-            "queue_processing_ready": True,
-        },
-    )
-    gui, controller = _make_gui_host(tmp_path, ep_state, transcript, translated, srt_path)
-
-    preview = preview_series_replace(
-        str(tmp_path),
-        series["id"],
-        "Lam Phong",
-        "Lâm Phong",
-        open_project_root=controller.root(),
-        open_segments=gui.current_segments,
-        open_translated_segments=gui.current_translated_segments,
-    )
-    res = apply_series_replace(
-        str(tmp_path),
-        preview,
-        open_project_root=controller.root(),
-        open_translated_segments=gui.current_translated_segments,
-        open_apply_callback=controller.apply_open_episode_translations,
-    )
-    assert res["updated_projects"] == 1
-    assert res["updated_cues"] == 1
-    backup_id = res["backup_id"]
-
-    # Live UI segments & TTS dirty state mutated
-    cue0 = gui.current_translated_segments[0]
-    cue1 = gui.current_translated_segments[1]
-    assert cue0["text"] == "Lâm Phong lên đường."
-    assert cue0["subtitle_vi"] == "Lâm Phong lên đường."
-    assert cue0["final_text"] == "Lâm Phong lên đường."
-    assert cue0["tts_text"] == "Lâm Phong lên đường."
-    assert "dubbing_vi" not in cue0
-    assert cue0["manual_highlights"] == ["đường"]
-    for cue in (cue0, cue1):
-        assert cue["_tts_dirty"] is True
-        assert cue["voice_edited"] is False
-        assert "_wav_path" not in cue
-        assert "pre_speed_ratio" not in cue
-
-    assert gui.result_review_controller.changed.call_count == 1
-    assert gui.current_project_state.settings["voice_signature"] == ""
-    assert gui.current_project_state.settings["queue_processing_ready"] is False
-    assert gui.current_project_state.settings["character_voice_dirty_cues"] == [0, 9]
-    assert "Lâm Phong lên đường." in Path(srt_path).read_text(encoding="utf-8")
-
-    # Restore backup and verify live UI, disk files, settings, and Result Review staleness
-    restored = restore_replace_backup(
-        str(tmp_path),
-        series["id"],
-        backup_id,
-        open_project_root=controller.root(),
-        open_translated_segments=gui.current_translated_segments,
-        open_restore_callback=controller.restore_open_episode_translations,
-    )
-    assert restored["restored_projects"] == 1
-    assert gui.current_translated_segments == translated
-    assert gui.result_review_controller.changed.call_count == 2
-
-    reloaded = ProjectService(str(tmp_path)).load_project(
-        ProjectService(str(tmp_path)).project_file(ep_state.project_root)
-    )
-    assert reloaded.settings["voice_signature"] == "v-sig"
-    assert reloaded.settings["translation_signature"] == "t-sig"
-    assert reloaded.settings["queue_processing_ready"] is True
-    assert reloaded.settings["character_voice_dirty_cues"] == [9]
-    assert "Lam Phong lên đường." in Path(srt_path).read_text(encoding="utf-8")
-    assert "Lâm Phong lên đường." not in Path(srt_path).read_text(encoding="utf-8")
-    gui.close()
-
-
 def test_backup_restore_safety_reverts_atomically_and_skips_post_apply_edits(tmp_path):
     _, series, char_ids, _ = _build_series(tmp_path)
     t_rows = [{"start": 0.0, "end": 1.0, "text": "一", "speaker": "SPEAKER_00"}]
@@ -842,164 +674,6 @@ def test_backup_restore_safety_reverts_atomically_and_skips_post_apply_edits(tmp
     assert ctx_after["current_translated_segments"][0]["text"] == "Bản chỉnh sửa tay sau khi thay thế."
 
 
-def test_update_series_memory_updates_series_json_only_without_rewriting_episodes(tmp_path):
-    store, series, char_ids, _ = _build_series(tmp_path)
-    t_rows = [{"start": 0.0, "end": 1.0, "text": "你好学长", "speaker": "SPEAKER_00"}]
-    tr_rows = [{"start": 0.0, "end": 1.0, "text": "Chào Lam Phong"}]
-
-    ep1, ep1_srt, _ = _create_disk_episode(
-        tmp_path,
-        "ep1.mp4",
-        t_rows,
-        tr_rows,
-        series=series,
-        mapping={"SPEAKER_00": char_ids["lam"]},
-        workspace={"profiles": {"SPEAKER_00": {"name": "Lâm Phong", "relations": {}}}},
-    )
-    ep2, ep2_srt, _ = _create_disk_episode(
-        tmp_path,
-        "ep2.mp4",
-        t_rows,
-        tr_rows,
-        series=series,
-        mapping={"SPEAKER_00": char_ids["lam"]},
-        workspace={"profiles": {"SPEAKER_00": {"name": "Lâm Phong", "relations": {}}}},
-    )
-    ep1_bytes = (Path(ep1.artifacts["translation_final"]).read_bytes(), Path(ep1_srt).read_bytes())
-    ep2_bytes = (Path(ep2.artifacts["translation_final"]).read_bytes(), Path(ep2_srt).read_bytes())
-
-    gui, controller = _make_gui_host(tmp_path, ep2, t_rows, tr_rows, ep2_srt)
-    dialog = SeriesMemoryDialog(controller)
-    dialog.selector.setCurrentIndex(dialog.selector.findData(series["id"]))
-    dialog.notes.setPlainText("Quy tắc mới không sửa tập cũ")
-    assert dialog.add_accepted_variant("character", char_ids["lam"], "Lam Phong") is True
-
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-        dialog.publish()
-
-    saved_series = store.load(series["id"])
-    assert saved_series["revision"] == series["revision"] + 1
-    assert saved_series["notes"] == "Quy tắc mới không sửa tập cũ"
-    assert "Lam Phong" in saved_series["characters"][char_ids["lam"]]["aliases"]
-
-    assert (Path(ep1.artifacts["translation_final"]).read_bytes(), Path(ep1_srt).read_bytes()) == ep1_bytes
-    assert (Path(ep2.artifacts["translation_final"]).read_bytes(), Path(ep2_srt).read_bytes()) == ep2_bytes
-    assert gui.current_translated_segments == tr_rows
-    dialog.accept()
-    gui.close()
-
-
 # ---------------------------------------------------------------------------
 # 4. UI Integration Test (SeriesMemoryDialog + SeriesConsistencyPanel)
 # ---------------------------------------------------------------------------
-
-
-def test_ui_consistency_panel_end_to_end_flow(tmp_path):
-    store, series, char_ids, _ = _build_series(tmp_path)
-    # Remove "Phong ca" / keep only "Anh Phong" so "Lam Phong" is flagged as name_variant.
-    series["characters"][char_ids["lam"]]["aliases"] = ["Anh Phong"]
-    series = store.save(series, expected_revision=series["revision"])
-
-    t_ep1 = [
-        {"start": 0.0, "end": 1.0, "text": "一", "speaker": "SPEAKER_00"},
-        {"start": 1.0, "end": 2.0, "text": "二", "speaker": "SPEAKER_00"},
-    ]
-    tr_ep1 = [
-        {"start": 0.0, "end": 1.0, "text": "Lam Phong xuất phát."},
-        {"start": 1.0, "end": 2.0, "text": "Lam Phong quay lại."},
-    ]
-    t_ep2 = [{"start": 0.0, "end": 1.0, "text": "三", "speaker": "SPEAKER_00"}]
-    tr_ep2 = [{"start": 0.0, "end": 1.0, "text": "Lam Phong mỉm cười."}]
-
-    ep1, ep1_srt, _ = _create_disk_episode(
-        tmp_path,
-        "ep1_open.mp4",
-        t_ep1,
-        tr_ep1,
-        mode="both",
-        series=series,
-        mapping={"SPEAKER_00": char_ids["lam"]},
-        workspace={"profiles": {"SPEAKER_00": {"name": "Lâm Phong", "relations": {}}}},
-    )
-    ep2, ep2_srt, _ = _create_disk_episode(
-        tmp_path,
-        "ep2_disk.mp4",
-        t_ep2,
-        tr_ep2,
-        mode="both",
-        series=series,
-        mapping={"SPEAKER_00": char_ids["lam"]},
-        workspace={"profiles": {"SPEAKER_00": {"name": "Lâm Phong", "relations": {}}}},
-    )
-
-    gui, controller = _make_gui_host(tmp_path, ep1, t_ep1, tr_ep1, ep1_srt)
-    dialog = SeriesMemoryDialog(controller)
-    dialog.selector.setCurrentIndex(dialog.selector.findData(series["id"]))
-    dialog.tabs.setCurrentIndex(1)
-    panel = dialog.consistency_panel
-    assert dialog.tabs.currentWidget() is panel
-
-    # 1) Check consistency and select a "Lam Phong" finding
-    panel.check_consistency()
-    assert panel.consistency_table.rowCount() >= 3
-    target_row = next(
-        r
-        for r in range(panel.consistency_table.rowCount())
-        if panel.consistency_table.item(r, 0).data(Qt.UserRole).get("found_text") == "Lam Phong"
-    )
-    panel.consistency_table.selectRow(target_row)
-    assert panel.use_in_replace_btn.isEnabled()
-    assert panel.accept_variant_btn.isEnabled()
-
-    # 2) Load into Find & Replace, then Accept as variant (updates draft only, not episodes)
-    panel.load_selected_into_replace()
-    assert panel.find_input.text() == "Lam Phong"
-    assert panel.replace_input.text() == "Lâm Phong"
-
-    ep1_srt_before = Path(ep1_srt).read_bytes()
-    ep2_srt_before = Path(ep2_srt).read_bytes()
-    panel.accept_selected_variant()
-    assert dialog.shared_dirty() is True
-    assert "Lam Phong" in dialog.draft()["characters"][char_ids["lam"]]["aliases"]
-    assert Path(ep1_srt).read_bytes() == ep1_srt_before
-    assert Path(ep2_srt).read_bytes() == ep2_srt_before
-    assert gui.current_translated_segments == tr_ep1
-
-    # 3) Preview replace, uncheck second cue in ep1, and apply
-    panel.preview_replace()
-    assert panel.replace_tree.topLevelItemCount() == 2
-    ep1_item = next(
-        panel.replace_tree.topLevelItem(i)
-        for i in range(panel.replace_tree.topLevelItemCount())
-        if panel.replace_tree.topLevelItem(i).data(0, Qt.UserRole) == ep1.project_root
-    )
-    assert ep1_item.childCount() == 2
-    ep1_item.child(1).setCheckState(0, Qt.Unchecked)
-    assert ep1_item.checkState(0) == Qt.PartiallyChecked
-    selected = panel.selected_cues_by_project()
-    assert selected[ep1.project_root] == [0]
-    assert selected[ep2.project_root] == [0]
-
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-        panel.apply_replace()
-
-    assert gui.current_translated_segments[0]["text"] == "Lâm Phong xuất phát."
-    assert gui.current_translated_segments[1]["text"] == "Lam Phong quay lại."
-    ps = ProjectService(str(tmp_path))
-    ep2_ctx = GUIProjectBridge(ps).load_context(ps.load_project(ps.project_file(ep2.project_root)))
-    assert ep2_ctx["current_translated_segments"][0]["text"] == "Lâm Phong mỉm cười."
-    assert panel.backup_combo.count() == 1
-    assert panel.restore_backup_btn.isEnabled()
-
-    # 4) Restore backup and verify both episodes cleanly revert
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-        panel.restore_selected_backup()
-
-    assert gui.current_translated_segments[0]["text"] == "Lam Phong xuất phát."
-    assert gui.current_translated_segments[1]["text"] == "Lam Phong quay lại."
-    ep2_ctx_after = GUIProjectBridge(ps).load_context(ps.load_project(ps.project_file(ep2.project_root)))
-    assert ep2_ctx_after["current_translated_segments"][0]["text"] == "Lam Phong mỉm cười."
-    assert "[" in panel.backup_combo.currentText()
-
-    dialog.accept()
-    gui.close()

@@ -3,19 +3,17 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import time
 import unittest
 import uuid
 from contextlib import closing
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/'ui'),str(ROOT/'app'),str(ROOT)]
+sys.path[:0]=[str(ROOT/'app'),str(ROOT)]
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from services.device_inbox import DeviceInboxClient
-from services.supporter_client import SupporterClient,SupporterError
+from services.supporter_client import SupporterError
 from services.app_notifications import notification_items
-from services.usage_telemetry import UsageClient
 
 
 class Store:
@@ -75,31 +73,6 @@ class InboxTests(unittest.TestCase):
         self.assertTrue(notification_items(status))
         self.client.transport=lambda *args:{'installation_id':str(uuid.uuid4()),'notifications':[]}
         with self.assertRaises(SupporterError):self.client.refresh()
-
-    def test_gui_controller_reads_private_inbox_without_activating_supporter_and_handles_offline(self):
-        from PySide6.QtWidgets import QApplication,QPushButton
-        from PySide6.QtTest import QTest
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.notification_center import NotificationBell,NotificationDetailDialog
-        app=QApplication.instance() or QApplication([])
-        supporter=SupporterClient(endpoint=self.client.endpoint,store=Store(),transport=lambda *args:self.fail('No key request expected'))
-        controller=SupporterController(client=supporter,inbox_client=self.client)
-        def finish():
-            deadline=time.monotonic()+3
-            while controller.busy and time.monotonic()<deadline:app.processEvents();QTest.qWait(5)
-            self.assertFalse(controller.busy)
-        controller.run('refresh');finish()
-        bell=NotificationBell(controller);bell.show();bell.toggle_popup();app.processEvents()
-        self.assertTrue(bell.popup.refresh.isEnabled());self.assertEqual(bell.popup.list.count(),1)
-        item=notification_items(controller.status)[0]
-        detail=NotificationDetailDialog(item)
-        self.assertTrue(any('Copy Supporter key' in b.text() or 'Sao chép key' in b.text() for b in detail.findChildren(QPushButton)))
-        bell.popup.mark_all();finish();self.assertTrue(bell.badge.isHidden())
-        self.assertEqual(len(self.calls),2,'Reading messages must not contact the API')
-        self.assertFalse(controller.status.get('active'));self.assertFalse(controller.status.get('entitlements'))
-        self.online=False;controller.run('refresh');finish()
-        self.assertFalse(notification_items(controller.status));self.assertTrue(controller.status.get('device_inbox_error'))
-        detail.close();detail.deleteLater();bell.popup.close();bell.close();bell.deleteLater();controller.deleteLater()
 
 
 if __name__=='__main__':unittest.main()

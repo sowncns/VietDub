@@ -70,21 +70,9 @@ def test_runtime_finds_bundled_model_on_a_fresh_install(tmp_path, monkeypatch, s
     assert identity.MODEL_ID.endswith("1a331345f04805badbb495c775a6ddffcdd1a732567d5ec8b3d5749e3c7a5e4b")
 
 
-def test_installer_stages_model_even_when_reusing_the_application_binary(tmp_path, monkeypatch):
+def test_installer_requires_native_studio_runtime(tmp_path, monkeypatch):
     from scripts import build_installer as installer
 
-    dist = tmp_path / "dist/CapCap"
-    dist.mkdir(parents=True)
-    (dist / "CapCap.exe").write_bytes(b"existing executable")
-    monkeypatch.setattr(installer, "ROOT_DIR", tmp_path)
-    monkeypatch.setattr(installer, "DIST_APP_DIR", dist)
-    monkeypatch.setattr(sys, "argv", ["build_installer.py"])
-    with patch.object(installer, "payload_present", return_value=True), \
-         patch.object(installer, "build_app") as build, \
-         patch.object(installer, "stage_speaker_identity", return_value=tmp_path / "model.onnx") as stage, \
-         patch.object(installer, "ensure_vc_redist", return_value=False):
+    monkeypatch.setattr(installer, "DIST_APP_DIR", tmp_path)
+    with pytest.raises(SystemExit, match="Studio Windows"):
         installer.build_installer()
-    build.assert_not_called()
-    assert stage.call_args_list[0].args == (tmp_path,)
-    assert stage.call_args_list[1].args == (dist / "_internal",)
-    assert stage.call_args_list[1].kwargs == {"source": tmp_path / "model.onnx"}

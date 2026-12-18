@@ -18,8 +18,7 @@ from unittest.mock import MagicMock, patch
 # Ensure project root and app directory are in sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 APP_DIR = os.path.join(PROJECT_ROOT, "app")
-UI_DIR = os.path.join(PROJECT_ROOT, "ui")
-for p in (PROJECT_ROOT, APP_DIR, UI_DIR):
+for p in (PROJECT_ROOT, APP_DIR):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -41,7 +40,6 @@ from app.engines.elevenlabs_tts import (
     fetch_elevenlabs_voices,
     synthesize_elevenlabs_tts_wav_16k_mono,
 )
-from ui.main_window import VideoTranslatorGUI
 
 
 class TestElevenLabsTier(unittest.TestCase):
@@ -243,75 +241,6 @@ class TestElevenLabsTier(unittest.TestCase):
             )
         self.assertIn("ElevenLabs API error 402 (Payment Required): Card expired", str(ctx.exception))
 
-    def test_sorting_puts_usable_voices_first(self):
-        """Verifies _voice_entry_sort_key ranks usable voices before locked ones."""
-        gui = MagicMock()
-        gui._voice_gender_sort_rank.side_effect = lambda g: 0 if g == "female" else (1 if g == "male" else 2)
-
-        voices = [
-            # Locked voice with name starting with 'A' (would come first alphabetically)
-            {
-                "id": "elevenlabs:locked_1",
-                "name": "Aaron 🔒 (Cần gói trả phí)",
-                "provider": "elevenlabs",
-                "gender": "male",
-                "is_usable_for_api": False,
-            },
-            # Usable voice with name starting with 'Z'
-            {
-                "id": "elevenlabs:usable_1",
-                "name": "Zoe [Default]",
-                "provider": "elevenlabs",
-                "gender": "female",
-                "is_usable_for_api": True,
-            },
-            # Usable voice with name starting with 'B'
-            {
-                "id": "elevenlabs:usable_2",
-                "name": "Bob [Clone]",
-                "provider": "elevenlabs",
-                "gender": "male",
-                "is_usable_for_api": True,
-            },
-        ]
-
-        sorted_voices = sorted(voices, key=lambda e: VideoTranslatorGUI._voice_entry_sort_key(gui, e))
-
-        # Both usable voices must come before the locked voice
-        self.assertTrue(sorted_voices[0]["is_usable_for_api"])
-        self.assertTrue(sorted_voices[1]["is_usable_for_api"])
-        self.assertFalse(sorted_voices[2]["is_usable_for_api"])
-        self.assertEqual(sorted_voices[2]["id"], "elevenlabs:locked_1")
-
-    @patch("PySide6.QtWidgets.QMessageBox.warning")
-    def test_run_voiceover_guards_against_restricted_voice(self, mock_warning):
-        """Verifies run_voiceover blocks restricted ElevenLabs voice with QMessageBox.warning."""
-        gui = MagicMock()
-        gui.workspace_root = PROJECT_ROOT
-        gui.ensure_required_resources.return_value = True
-        gui.resolve_background_audio_path.return_value = ""
-        gui.get_audio_handling_mode.return_value = "replace"
-        gui._get_voiceover_segments.return_value = [{"voice_name": "elevenlabs:locked_voice"}]
-        gui._resolve_active_voice_name.return_value = "elevenlabs:locked_voice"
-        gui.get_active_voice_name.return_value = "elevenlabs:locked_voice"
-        gui.voice_output_folder_edit.text.return_value = ""
-        gui._pipeline_active = True
-        gui.voice_catalog_map = {
-            "elevenlabs:locked_voice": {
-                "id": "elevenlabs:locked_voice",
-                "raw_name": "MC The Hao",
-                "name": "MC The Hao 🔒 (Paid Plan Required)",
-                "is_usable_for_api": False,
-            }
-        }
-
-        VideoTranslatorGUI.run_voiceover(gui)
-
-        mock_warning.assert_called_once()
-        warning_args = mock_warning.call_args[0]
-        self.assertIn("ElevenLabs Voice Restricted", str(warning_args[1]))
-        self.assertIn("MC The Hao", str(warning_args[2]))
-        gui._pipeline_fail.assert_called_once_with("Voice restricted")
 
     @patch("requests.get")
     def test_fetch_subscription_fallback_to_user_endpoint(self, mock_get):
@@ -354,25 +283,6 @@ class TestElevenLabsTier(unittest.TestCase):
                         "https://api.elevenlabs.io/v1/user",
                     ],
                 )
-
-    def test_format_elevenlabs_sub_label(self):
-        """Verifies thousand separators and formatting in format_elevenlabs_sub_label."""
-        from ui.main_window import format_elevenlabs_sub_label
-
-        sub_info = {
-            "tier": "starter",
-            "character_count": 3520,
-            "character_limit": 30000,
-            "status": "active",
-        }
-        text = format_elevenlabs_sub_label(sub_info, "test_key")
-        self.assertIn("3,520", text)
-        self.assertIn("30,000", text)
-        self.assertIn("Starter", text)
-
-        self.assertEqual(format_elevenlabs_sub_label({}, ""), "Plan: Not connected")
-        self.assertEqual(format_elevenlabs_sub_label({}, "test_key"), "Plan: Free | Used: 0 / 0 characters")
-
 
 
 if __name__ == "__main__":

@@ -99,18 +99,36 @@ ApplicationWindow {
     property alias resources: resourcesDialog
     Pipeline { id: workflow; jobs: jobsDialog }
     Jobs { id: jobsDialog; host: ApplicationWindow.window; flow: workflow }
+    StartupSetup { id: setup; host: app }
+    Component.onCompleted: if (store) setup.begin()
     Resources { id: resourcesDialog; host: ApplicationWindow.window }
     function openResources() {
         if (!home) previewPlayer.pause()
         resourcesDialog.open()
+    }
+    readonly property bool logVisible: logDialog.visible
+    property var minimizedJob: null
+    function minimizeJob(dialog) {
+        focusView = false
+        minimizedJob = dialog
+        dialog.close()
+    }
+    function restoreJob() {
+        if (!minimizedJob) return
+        const dialog = minimizedJob
+        minimizedJob = null
+        dialog.open()
     }
     function openLog() { logDialog.open() }
     Dialog {
         id: logDialog
         anchors.centerIn: parent
         modal: true
-        width: Math.min(800, app.width - 60)
-        height: Math.min(500, app.height - 80)
+        objectName: "largeLog"
+        title: jobsDialog.running ? jobsDialog.statusText : "Nhật ký xử lý"
+        onClosed: if (!jobsDialog.running) app.restoreJob()
+        width: app.width - 40
+        height: app.height - 40
         contentItem: LogBox { jobs: jobsDialog }
         standardButtons: Dialog.Close
     }
@@ -327,6 +345,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; onActivated: { app.focusView = false; app.showLog = !app.showLog } }
     ProjectBar {
         id: bar
+        enabled: !jobsDialog.running
         visible: !app.home
         width: parent.width
         controls: app
@@ -337,7 +356,7 @@ ApplicationWindow {
         color: SplitHandle.hovered || SplitHandle.pressed ? Theme.accent : "#111317"
     }
     footer: ToolBar {
-        visible: !app.home && !app.focusView
+        visible: !app.home && (!app.focusView || jobsDialog.running)
         implicitHeight: 32
         background: Rectangle { color: Theme.panel }
         RowLayout {
@@ -361,9 +380,14 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 color: Theme.muted
-                text: jobsDialog.historyText.trim().split("\n").pop() || "Sẵn sàng"
+                text: jobsDialog.lastLine || "Sẵn sàng"
             }
-            Label { text: "Ctrl+L"; color: Theme.muted; font.pixelSize: 11 }
+            Button {
+                visible: !!app.minimizedJob
+                text: jobsDialog.running ? jobsDialog.statusText + " · Mở lại" : "Xem kết quả"
+                onClicked: app.restoreJob()
+            }
+            Button { text: "Nhật ký lớn"; flat: true; onClicked: app.openLog() }
         }
     }
     SplitView {
@@ -380,6 +404,7 @@ ApplicationWindow {
             }
         }
         SplitView {
+            enabled: !jobsDialog.running
             SplitView.fillHeight: true
             SplitView.minimumHeight: 216
             handle: Grip {}
@@ -408,6 +433,7 @@ ApplicationWindow {
         }
         Timeline {
             id: tracks
+            enabled: !jobsDialog.running
             viewer: previewPlayer
             objectName: "tracksPane"
             visible: !app.focusView
@@ -425,7 +451,7 @@ ApplicationWindow {
         }
     }
     function saveCopy() {
-        if (!project || home || workflow.visible || jobsDialog.visible) return
+        if (!project || home || jobsDialog.running || workflow.visible || jobsDialog.visible) return
         previewPlayer.pause()
         copyName.text = project.name + " - Bản sao"
         copyBox.open()
@@ -433,7 +459,7 @@ ApplicationWindow {
         copyName.selectAll()
     }
     Shortcut { sequence: "Ctrl+Shift+S"; onActivated: app.saveCopy() }
-    Shortcut { sequence: "Ctrl+O"; enabled: !jobsDialog.visible && !workflow.visible; onActivated: { picker.mode = 0; picker.open() } }
+    Shortcut { sequence: "Ctrl+O"; enabled: !setup.visible && !jobsDialog.running && !jobsDialog.visible && !workflow.visible; onActivated: { picker.mode = 0; picker.open() } }
     Files.FileDialog {
         id: picker
         onVisibleChanged: if (visible) previewPlayer.pause()

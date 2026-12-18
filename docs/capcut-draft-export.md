@@ -110,8 +110,7 @@ Không render MP4, không gọi API trả phí và không đồng bộ hai chi�
 
 ## Cấu trúc triển khai
 
-`ui/controllers/capcut_export_controller.py` chụp timeline hiện tại trên UI
-thread rồi chuyển snapshot cho worker. `app/capcut/draft_export.py` xử lý media,
+`app/capcut/draft_export.py` xử lý media,
 ghi draft gốc và bản timeline lồng bên trong, đóng gói bằng thư mục tạm trước
 khi đổi tên sang đích. Không thêm dependency hoặc tải server VectCutAPI.
 

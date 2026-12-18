@@ -26,7 +26,7 @@ def translation_settings():
     )
     directory = prompt_directory()
     templates = {path.name: path.read_text(encoding="utf-8")
-                 for path in sorted(directory.iterdir()) if path.suffix in (".md", ".json")}
+                 for path in sorted(directory.iterdir(), key=lambda item: item.name) if path.suffix in (".md", ".json")}
     return {"version": 1, "preset": active_translation_preset(), "templates": digest(templates),
             "environment": {key: os.getenv(key, "") for key in keys}}
 

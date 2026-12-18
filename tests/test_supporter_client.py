@@ -5,15 +5,13 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "ui"), str(ROOT / "app"), str(ROOT)]
+sys.path[:0] = [str(ROOT / "app"), str(ROOT)]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from services.supporter_client import SupporterClient, SupporterError, ProtectedStore
 
@@ -171,100 +169,6 @@ class SupporterClientTests(unittest.TestCase):
             self.assertIsNone(client._clean_reply(data | override, device_id)['update'])
         private = data | {'update': status['update'] | {'channel':'early','url':'https://github.com/notepower2k1/CapCap/releases/download/test/file.exe'}}
         self.assertEqual(client._clean_reply(private, device_id)['update']['url'], '')
-
-
-class SupporterUiTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_activation_stays_off_the_gui_thread_and_errors_are_localized(self):
-        from PySide6.QtTest import QTest
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.supporter_dialog import SupporterDialog
-        threads = []
-        main_thread = threading.get_ident()
-
-        def transport(*args):
-            threads.append(threading.get_ident())
-            time.sleep(0.1)
-            raise SupporterError("KEY_ALREADY_ACTIVATED")
-
-        client = SupporterClient(store=MemoryStore(), transport=transport)
-        controller = SupporterController(client=client)
-        with patch("ui.views.supporter_dialog.get_language", return_value="vi"):
-            dialog = SupporterDialog(controller)
-            dialog.key_input.setText(KEY)
-            dialog.activate_button.click()
-            self.assertTrue(controller.busy)
-            self.assertFalse(dialog.activate_button.isEnabled())
-            deadline = time.monotonic() + 3
-            ticks = 0
-            while controller.busy and time.monotonic() < deadline:
-                self.app.processEvents()
-                QTest.qWait(5)
-                ticks += 1
-            self.assertFalse(controller.busy)
-            self.assertGreater(ticks, 1)
-            self.assertNotEqual(threads[0], main_thread)
-            self.assertIn("Key này đã được kích hoạt", dialog.message.text())
-            self.assertTrue(dialog.activate_button.isEnabled())
-            self.assertEqual(dialog.key_input.text(), KEY)
-            dialog.close()
-            dialog.deleteLater()
-        controller.deleteLater()
-
-    def test_both_update_views_share_the_verified_result_and_clear_on_revocation_or_offline(self):
-        from ui.controllers.supporter_controller import SupporterController
-        from ui.views.notification_center import NotificationBell, NotificationDetailDialog
-        from PySide6.QtWidgets import QPlainTextEdit
-        client = SupporterClient(store=MemoryStore(), transport=lambda *args: self.fail('Rendering must not call the API'))
-        controller = SupporterController(client=client)
-        banner = NotificationBell(controller)
-        editor_button = NotificationBell(controller)
-        self.assertTrue(banner.badge.isHidden())
-        self.assertTrue(editor_button.badge.isHidden())
-        update = {'version':'9.3.1','channel':'public','notes':'<script>plain release notes</script>',
-                  'url':'https://github.com/notepower2k1/CapCap/releases/download/v9.3.1/setup.exe'}
-        active = {'active':True,'verified':True,'entitlements':['updates'],'updates_checked':True,'update':update}
-        controller.status = active
-        controller.changed.emit(active)
-        self.assertFalse(banner.badge.isHidden())
-        self.assertFalse(editor_button.badge.isHidden())
-        self.assertEqual(banner.badge.text(),'1')
-        self.assertIsNone(banner.popup,'Rendering must not open the notification inbox')
-        dialog = NotificationDetailDialog(banner.items[0])
-        self.assertEqual(dialog.findChild(QPlainTextEdit).toPlainText(), update['notes'])
-        for status in (active | {'verified':False}, active | {'active':False}, active | {'entitlements':[]}):
-            controller.changed.emit(status)
-            self.assertTrue(banner.badge.isHidden())
-            self.assertTrue(editor_button.badge.isHidden())
-            self.assertFalse(banner.items)
-        for widget in (banner, editor_button, dialog):
-            widget.close()
-            widget.deleteLater()
-        controller.deleteLater()
-
-    def test_launcher_and_editor_reuse_one_application_controller(self):
-        from ui.controllers.supporter_controller import application_supporter_controller, SupporterController
-        prior = getattr(self.app, '_capcap_supporter_controller', None)
-        if hasattr(self.app, '_capcap_supporter_controller'):
-            del self.app._capcap_supporter_controller
-        try:
-            with patch('ui.controllers.supporter_controller.supporter_client', return_value=SupporterClient(store=MemoryStore())) as factory:
-                first = application_supporter_controller()
-                second = application_supporter_controller()
-                self.assertIs(first, second)
-                self.assertIs(first.parent(), self.app)
-                factory.assert_called_once()
-                self.assertIsInstance(first, SupporterController)
-        finally:
-            controller = self.app._capcap_supporter_controller
-            del self.app._capcap_supporter_controller
-            controller.deleteLater()
-            if prior is not None:
-                self.app._capcap_supporter_controller = prior
 
 
 if __name__ == "__main__":

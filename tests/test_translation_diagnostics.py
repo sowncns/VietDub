@@ -2,7 +2,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
@@ -13,7 +12,7 @@ import httpx2 as httpx
 from openai import DefaultHttpxClient
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 
@@ -224,57 +223,6 @@ class TestTranslationDiagnostics(unittest.TestCase):
         for marker in ("mode=full_context", "cues=1-12", "cues=1-4", "cues=5-8", "cues=9-12",
                        "Full-context response incomplete"):
             self.assertIn(marker, log.getvalue())
-
-    def test_native_translation_worker_logs_are_saved_by_runtime_collector(self):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtCore import QEventLoop, QTimer
-        from PySide6.QtWidgets import QApplication
-        # Match python ui/gui.py even when another test has prepended app/.
-        with patch.object(sys, "path", [str(ROOT / "ui"), *sys.path]):
-            from ui.gui import _LogTee, _RuntimeLogCollector
-        from ui.worker_adapters.processing_workers import TranslationWorker
-        from translation.orchestrator import TranslationOrchestrator as WorkerOrchestrator
-
-        application = QApplication.instance() or QApplication([])
-        provider = self.make_provider(lambda request: self.response("1. Xin chào\n2. Tạm biệt"))
-        worker = TranslationWorker(
-            srt_text="", model_path="", src_lang="zh", target_lang="vi", enable_polish=True,
-            provider="google_ai_studio", context_guidance="__SKIP__",
-            segments=[{"start": i, "end": i + 1, "text": "你好"} for i in range(2)],
-        )
-        results = []
-        progress = []
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-
-        def on_finished(srt, error, notice):
-            results.append((srt, error, notice))
-            loop.quit()
-
-        worker.finished.connect(on_finished)
-        worker.progress.connect(lambda completed, total: progress.append((completed, total)))
-        with tempfile.TemporaryDirectory() as directory, \
-                patch("runtime_paths.workspace_root", return_value=directory), \
-                patch.object(WorkerOrchestrator, "_resolve_ai_provider", return_value=("google_ai_studio", provider)):
-            collector = _RuntimeLogCollector()
-            with redirect_stdout(_LogTee(io.StringIO(), collector)):
-                worker.start()
-                timer.start(5000)
-                loop.exec()
-                timer.stop()
-                self.assertTrue(worker.wait(5000))
-                application.processEvents()
-            saved = Path(collector._file_path).read_text(encoding="utf-8")
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0][1:], ("", ""))
-        self.assertIn("Xin chào", results[0][0])
-        self.assertEqual(progress, [(2, 2)])
-        for marker in ("Batch START", "cues=1-2", "[AI Request]", "HTTP SEND", "HTTP RESPONSE status=200",
-                       "finish_reason=stop", "VALIDATION expected_cues=2 returned_cues=2", "Batch DONE"):
-            self.assertIn(marker, saved)
-        self.assertNotIn(provider.api_key, saved)
 
 
 if __name__ == "__main__":

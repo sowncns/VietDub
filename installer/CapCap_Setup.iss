@@ -5,7 +5,7 @@
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "CapCap"
 #define MyAppURL "https://github.com/notepower2k1/CapCap"
-#define MyAppExeName "CapCap.exe"
+#define MyAppExeName "capcap_ui.exe"
 #define MyAppMutexName "Local\CapCap.SingleInstance"
 
 [Setup]
@@ -43,7 +43,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "{app}"; Permissions: users-modify
 
 [Files]
-; Bo source ung dung tu PyInstaller dist
+; Bo source ung dung tu VietDub Studio dist
 Source: "..\dist\CapCap\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Microsoft Visual C++ 2015-2022 Redistributable (x64)

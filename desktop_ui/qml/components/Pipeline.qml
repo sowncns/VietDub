@@ -107,6 +107,7 @@ Dialog {
         if (current === steps.length) { finish("Đã hoàn thành các bước đã chọn"); return }
         jobs.task = steps[current]
         status = "Bước " + number(jobs.task) + " · " + jobs.names[jobs.tasks.indexOf(jobs.task)]
+        jobs.logLine("Bước " + (current+1) + "/" + steps.length + " · " + jobs.names[jobs.tasks.indexOf(jobs.task)])
         jobs.run("")
     }
     function cancelRun() {
@@ -349,6 +350,8 @@ Dialog {
                 onClicked: { if (listen.playing) listen.stop(); else { listen.source = flow.voiceUrl; listen.play() } }
             }
             Button { visible: !!flow.resultUrl; text: "Mở thư mục"; onClicked: flow.host.store.reveal(flow.resultUrl) }
+            Button { visible: flow.active; text: "Nhật ký lớn"; onClicked: flow.host.openLog() }
+            Button { visible: flow.active; text: "Ẩn"; onClicked: flow.host.minimizeJob(flow) }
             Button { enabled: !flow.jobs.checking; text: flow.active ? "Hủy xử lý" : (flow.manual && flow.lastResult ? "Về chỉnh sửa" : "Đóng"); onClicked: flow.active ? flow.cancelRun() : flow.close() }
             Button {
                 objectName: "startPipeline"

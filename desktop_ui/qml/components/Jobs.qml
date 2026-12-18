@@ -17,13 +17,13 @@ Dialog {
     modal: true
     focus: true
     closePolicy: Popup.NoAutoClose
-    readonly property var tasks: ["import","ocr","stt","translate","voice","srt","export","hybrid","region","original","shorten","context","summary","hooks","recap","review","preview","frame","audio","mixdown","split","join","mux","draft","speakers","clone"]
-    readonly property var names: ["Nhập SRT","Quét chữ OCR","Giọng nói (STT)","Dịch phụ đề","Tạo giọng đọc","Xuất SRT","Xuất video","OCR + STT","Tìm vùng phụ đề","Xuất SRT gốc","Rút gọn phụ đề","Phân tích ngữ cảnh","Tóm tắt video","Gợi ý mở đầu","Kịch bản recap","Đánh giá kết quả","Xem thử 5 giây","Xuất khung hình","Tách âm gốc","Xuất bản phối","Xuất từng đoạn","Nối video","Thay âm thanh","Bản nháp CapCut","Phân vai thoại","Thêm giọng mẫu"]
+    readonly property var tasks: ["import","ocr","stt","translate","voice","srt","export","hybrid","region","original","shorten","context","summary","hooks","recap","review","preview","frame","audio","mixdown","split","join","mux","draft","speakers","clone","identity","dictionary"]
+    readonly property var names: ["Nhập SRT","Quét chữ OCR","Giọng nói (STT)","Dịch phụ đề","Tạo giọng đọc","Xuất SRT","Xuất video","OCR + STT","Tìm vùng phụ đề","Xuất SRT gốc","Rút gọn phụ đề","Phân tích ngữ cảnh","Tóm tắt video","Gợi ý mở đầu","Kịch bản recap","Đánh giá kết quả","Xem thử 5 giây","Xuất khung hình","Tách âm gốc","Xuất bản phối","Xuất từng đoạn","Nối video","Thay âm thanh","Bản nháp CapCut","Phân vai thoại","Thêm giọng mẫu","Nhận diện xuyên tập","Từ điển phát âm"]
     readonly property var groups: [
         {name:"Tư liệu", items:["import","frame","audio","mux","join","split"]},
         {name:"Nhận dạng", items:["ocr","stt","hybrid"], advanced:["region","speakers","review"]},
         {name:"Dịch và nội dung", items:["translate","shorten","context","summary","hooks","recap"]},
-        {name:"Giọng đọc", items:["voice","clone","mixdown","preview"]},
+        {name:"Giọng đọc", items:["voice","dictionary","identity","clone","mixdown","preview"]},
         {name:"Xuất tệp", items:["export","original","srt","draft"]}
     ]
     readonly property int groupIndex: groups.findIndex(g=>g.items.includes(task) || g.advanced?.includes(task))
@@ -128,10 +128,27 @@ Dialog {
     property alias resolutionIndex: resolutionBox.currentIndex
     property alias resolutions: resolutionBox.model
     property string historyText: ""
+    property string lastLine: ""
+    onHistoryTextChanged: if (!historyText) lastLine = ""
+    property double startedAt: 0
+    property int elapsed: 0
+    readonly property string statusText: (names[tasks.indexOf(task)] || task)
+        + (exportPercent >= 0 ? " · " + exportPercent + "%" : "") + " · " + elapsed + " giây"
+    Timer {
+        interval: 1000
+        repeat: true
+        running: jobs.running
+        onTriggered: jobs.elapsed = Math.floor((Date.now()-jobs.startedAt)/1000)
+    }
+    onRunningChanged: {
+        if (running) startedAt = Date.now()
+        else if (host.minimizedJob && !host.logVisible) host.restoreJob()
+    }
     function logLine(line) {
         const key = sessionKey.trim()
         const clean = key ? String(line).split(key).join("***") : String(line)
-        historyText = (historyText + Qt.formatTime(new Date(), "HH:mm:ss") + "   " + clean + "\n").slice(-48000)
+        lastLine = Qt.formatTime(new Date(), "HH:mm:ss") + "   " + clean
+        historyText += lastLine + "\n"
     }
     property string task: "export"
     property bool running: false
@@ -173,6 +190,8 @@ Dialog {
         sample.stop()
         const oldGroup = groupIndex
         task = key
+        if (key === "dictionary") dictionary.text = (host.workspace.pronunciations || []).map(e => e.key + " = " + e.value).join("\n")
+        if (key === "identity") series.text = host.workspace.seriesTitle || ""
         if (oldGroup !== groupIndex || !visible) expanded = false
         if (group?.advanced?.includes(key)) expanded = true
         if (media) {
@@ -187,12 +206,44 @@ Dialog {
         open()
     }
     readonly property bool combinedScan: !flow.active && task === "ocr" && useSpeech.checked
+    function saveDictionary() {
+        const entries = [], seen = new Set()
+        for (const line of dictionary.text.split("\n")) {
+            if (!line.trim()) continue
+            const pos = line.indexOf("=")
+            const key = line.slice(0,pos).trim(), value = line.slice(pos+1).trim()
+            if (pos < 1 || !key || !value || seen.has(key.toLowerCase())) {
+                message = "Dòng sai hoặc trùng từ: " + line
+                return
+            }
+            entries.push({key:key,value:value})
+            seen.add(key.toLowerCase())
+        }
+        const ws = Object.assign({},host.workspace,{pronunciations:entries})
+        if (!host.store.saveContext(ws)) { message = "Không lưu được từ điển."; return }
+        host.workspace = ws
+        message = "Đã lưu " + entries.length + " mục. Tạo lại giọng để nghe thay đổi."
+    }
+    function confirmVoices() {
+        const mapping = {}
+        for (let i=0; i<voices.count; ++i) {
+            const row = voices.itemAt(i)
+            if (!row.selected) continue
+            if (!row.person) { message = "Nhập tên cho " + row.modelData; return }
+            mapping[row.modelData] = row.person
+        }
+        if (!Object.keys(mapping).length) { message = "Chọn mẫu cần lưu."; return }
+        running = true
+        host.store.run("identity",{series:series.text.trim(),confirm:mapping,samples:response.samples},"")
+    }
     function run(file) {
         if (task === "translate" && !saveStyle()) {
             if (flow.active) flow.finish("Không lưu được yêu cầu văn phong.")
             return
         }
         running = true
+        startedAt = Date.now()
+        elapsed = 0
         exportPercent = -1
         const requestTask = combinedScan ? "hybrid" : task
         const modelLabel = ["stt","hybrid"].includes(requestTask) ? " · " + recognizer.currentText : ""
@@ -212,7 +263,7 @@ Dialog {
                 if (key.startsWith(lookup)) pairs.push([key.slice(lookup.length),saved[key]])
             }
         }
-        host.store.run(requestTask,{runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
+        host.store.run(requestTask,{series:series.text.trim(),runId:flow.active ? flow.runId : "",translationPreset:effectivePreset,memoryPrefix:prefix,learnTranslation:useMemory, pairs:pairs, shareExamples:host.memory.shareExamples, source:codes[sourceBox.currentIndex],target:codes[targetBox.currentIndex+1],
             filterLogo:logoBox.checked,smartOCR:smartBox.checked,
             ocrQuality:["fast","balanced","standard","adaptive"][qualityBox.currentIndex],
             rescan:!flow.active && (task === "stt" ? rescanSpeech.checked : rescanBox.checked),
@@ -317,13 +368,8 @@ Dialog {
         function onProgress(message) {
             if (!jobs.running) return
             jobs.message = message
-            const match = jobs.exporting && /^Xuất video · ([0-9]+)%/.exec(message)
-            if (match) {
-                const percent = Number(match[1])
-                const previous = jobs.exportPercent
-                jobs.exportPercent = percent
-                if (Math.floor(previous / 5) === Math.floor(percent / 5)) return
-            }
+            const match = /(?:^|\s)(\d{1,3})(?:\.\d+)?%/.exec(message)
+            if (match && Number(match[1]) <= 100) jobs.exportPercent = Number(match[1])
             jobs.logLine(message)
         }
         function onCompleted(data) {
@@ -336,11 +382,20 @@ Dialog {
                 jobs.logLine(jobs.checkMessage)
                 return
             }
+            if (data.confirmed) {
+                const profiles = Object.assign({},jobs.host.workspace.profiles || {})
+                for (const id of Object.keys(data.confirmed))
+                    profiles[id] = Object.assign({relations:{}}, profiles[id] || {}, {name:data.confirmed[id]})
+                const ws = Object.assign({},jobs.host.workspace,{profiles:profiles,seriesTitle:series.text.trim()})
+                if (jobs.host.store.saveContext(ws)) jobs.host.workspace = ws
+                else data.message += " Không lưu được tên vào dự án."
+            }
             jobs.processMemory(data)
             jobs.response = data
             if (jobs.task==="clone" && data.message) jobs.host.store.refreshVoices()
             jobs.message = data.error || data.message || data.path || (data.region ? "Đã tìm thấy vùng chữ" : data.report ? "" : data.cues?.length + " câu")
-            jobs.logLine((data.error ? "Lỗi · " : "Xong · ") + jobs.message)
+            jobs.elapsed = Math.floor((Date.now()-jobs.startedAt)/1000)
+            jobs.logLine((data.error ? "Lỗi · " : "Xong · ") + jobs.names[jobs.tasks.indexOf(jobs.task)] + " · " + jobs.elapsed + " giây · " + jobs.message)
             if (data.licenseRequired) {
                 if (jobs.currentExport) jobs.queue = [jobs.currentExport].concat(jobs.queue)
                 jobs.currentExport = null
@@ -444,8 +499,8 @@ Dialog {
                     onClicked: jobs.expanded = !jobs.expanded
                 }
             }
-            Button { Layout.fillWidth: true; enabled: !jobs.running; text: "Nhật ký xử lý"; onClicked: jobs.host.openLog() }
-            Button { Layout.fillWidth: true; enabled: !jobs.running; text: "Đóng"; onClicked: jobs.close() }
+            Button { Layout.fillWidth: true; text: "Nhật ký lớn"; onClicked: jobs.host.openLog() }
+            Button { Layout.fillWidth: true; enabled: !jobs.checking; text: jobs.running ? "Ẩn" : "Đóng"; onClicked: jobs.running ? jobs.host.minimizeJob(jobs) : jobs.close() }
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -464,6 +519,53 @@ Dialog {
                 readonly property var owner: jobs
                 enabled: !jobs.running
                 width: options.availableWidth - 12
+                ColumnLayout {
+                    visible: jobs.task === "dictionary"
+                    Layout.fillWidth: true
+                    Label { text: "Mỗi dòng một từ = cách đọc. Chỉ áp dụng khi tạo giọng trong dự án này."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    TextArea {
+                        id: dictionary
+                        Layout.fillWidth: true
+                        Layout.minimumHeight: 160
+                        wrapMode: TextEdit.Wrap
+                        placeholderText: "AI = ây ai\nOpenAI = ô pen ây ai"
+                    }
+                }
+                ColumnLayout {
+                    visible: jobs.task === "identity"
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: "Phân vai thoại trước. Dùng cùng tên bộ phim ở các tập. Chọn và xác nhận để lưu mẫu giọng trên máy và cập nhật tên trong dự án."
+                    }
+                    TextField {
+                        id: series
+                        Layout.fillWidth: true
+                        placeholderText: "Tên bộ phim"
+                        onTextEdited: jobs.response = ({})
+                    }
+                    Repeater {
+                        id: voices
+                        model: Object.keys(jobs.response.matches || {})
+                        delegate: RowLayout {
+                            required property string modelData
+                            readonly property var match: jobs.response.matches?.[modelData] || ({})
+                            readonly property bool selected: choose.checked
+                            readonly property string person: personName.text.trim()
+                            Layout.fillWidth: true
+                            CheckBox { id: choose; text: modelData }
+                            TextField {
+                                id: personName
+                                Layout.fillWidth: true
+                                placeholderText: "Tên nhân vật"
+                                text: match.character || jobs.host.workspace.profiles?.[modelData]?.name || ""
+                            }
+                            Label { text: match.character ? (match.status === "good" ? "Khớp " : "Cần duyệt ") + Number(match.score).toFixed(2) : "Chưa khớp" }
+                        }
+                    }
+                    Button { visible: voices.count > 0; text: "Xác nhận và lưu mẫu đã chọn"; onClicked: jobs.confirmVoices() }
+                }
                 TranslationStyle { jobs: fields.owner; visible: fields.owner.task === "translate"; compact: true }
                 RowLayout {
                     visible: ["ocr","stt","translate","hybrid","context","voice"].includes(jobs.task)
@@ -617,7 +719,7 @@ Dialog {
                 TextArea { id: report; text: jobs.response.report || ""; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap }
             }
             LogBox {
-                jobs: jobs
+                jobs: fields.owner
                 visible: jobs.running && !jobs.checking
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -641,7 +743,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.preferredHeight: jobs.exporting ? 14 : 7
                 visible: jobs.running
-                indeterminate: !jobs.exporting || jobs.exportPercent < 0
+                indeterminate: jobs.exportPercent < 0
                 from: 0
                 to: 100
                 value: Math.max(0, jobs.exportPercent)
@@ -694,11 +796,13 @@ Dialog {
                 Button {
                     visible: !jobs.running
                     enabled: (!provider.visible || jobs.keyReady) && (jobs.task!=="clone" || (!!voiceLabel.text.trim() && !!transcript.text.trim()))
-                    text: jobs.combinedScan ? "Quét OCR + STT" : jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
+                    text: jobs.task==="dictionary" ? "Lưu từ điển" : jobs.combinedScan ? "Quét OCR + STT" : jobs.task==="export" && jobs.queue.length ? "Chạy hàng đợi" : jobs.names[jobs.tasks.indexOf(jobs.task)]
                     highlighted: true
                     onClicked: {
                         jobs.stopping=false
-                        if (jobs.task==="import") srtPicker.open()
+                        if (jobs.task==="dictionary") jobs.saveDictionary()
+                        else if (jobs.task==="identity" && !series.text.trim()) jobs.message = "Nhập tên bộ phim."
+                        else if (jobs.task==="import") srtPicker.open()
                         else if (["join","mux","clone"].includes(jobs.task)) mediaPicker.open()
                         else if (jobs.task==="export" && jobs.queue.length) jobs.next()
                         else jobs.run("")

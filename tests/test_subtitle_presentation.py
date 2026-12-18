@@ -8,10 +8,10 @@ from unittest.mock import patch
 import os
 
 ROOT = Path(__file__).resolve().parents[1]
-for directory in (ROOT, ROOT / "app", ROOT / "ui"):
+for directory in (ROOT, ROOT / "app"):
     sys.path.insert(0, str(directory))
 from app.subtitle_presentation import (config, build_secondary, signature, map_to_timeline,
-    presentation_ass, read_srt, secondary_style, valid_segments, render_ass, style_from_controls)
+    presentation_ass, secondary_style, valid_segments, render_ass, style_from_controls)
 from app.subtitle_speakers import inherit_speakers, speaker_colors
 
 
