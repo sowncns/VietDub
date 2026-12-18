@@ -1,7 +1,7 @@
 name: Build and release
 
 # Push a commit to main whose message is only a version, for example "1.0.3".
-# The workflow builds the Linux and Windows update ZIPs and attaches both to a
+# The workflow checks internal update ZIPs and attaches installers to a
 # GitHub Release whose tag is that version. Any other commit is ignored.
 on:
   push:
@@ -11,6 +11,11 @@ on:
       version:
         description: "Version to release, for example 1.0.3"
         required: true
+      cloud_build:
+        description: "Build on GitHub (upload the other installer locally for a single OS)"
+        type: choice
+        default: both
+        options: [both, linux, windows]
 
 env:
   # Qt must match the Qt of the originally installed app on each platform.
@@ -57,7 +62,7 @@ jobs:
 
   build-linux:
     needs: plan
-    if: needs.plan.outputs.release == 'true'
+    if: needs.plan.outputs.release == 'true' && inputs.cloud_build != 'windows'
     runs-on: ubuntu-24.04
     steps:
       # actions/checkout cannot fetch SHA-256 repositories, so clone with git.
@@ -121,7 +126,7 @@ jobs:
           echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  bin/silero_vad.onnx" | sha256sum -c -
           mkdir -p portable
           rm -rf build "$UV_CACHE_DIR"
-          bash desktop_ui/package_linux.sh "VietDub-$VERSION-linux-x64.zip" portable
+          SKIP_PORTABLE_ZIP=1 bash desktop_ui/package_linux.sh "VietDub-$VERSION-linux-x64.zip" portable
           # Only the .deb is published; drop the portable ZIP before packing it.
           rm -f portable/*-portable.zip
           df -h .
@@ -138,7 +143,7 @@ jobs:
 
   build-windows:
     needs: plan
-    if: needs.plan.outputs.release == 'true'
+    if: needs.plan.outputs.release == 'true' && inputs.cloud_build != 'linux'
     runs-on: windows-2022
     defaults:
       run:
@@ -239,6 +244,10 @@ jobs:
 
   release:
     needs: [plan, build-linux, build-windows]
+    if: >-
+      !cancelled() && needs.plan.outputs.release == 'true' &&
+      (needs.build-linux.result == 'success' || (inputs.cloud_build == 'windows' && needs.build-linux.result == 'skipped')) &&
+      (needs.build-windows.result == 'success' || (inputs.cloud_build == 'linux' && needs.build-windows.result == 'skipped'))
     runs-on: ubuntu-24.04
     # Only the upload step is serialized, so ordinary pushes never cancel a release.
     concurrency:
@@ -270,7 +279,9 @@ jobs:
       - name: Check ZIPs and create the release
         run: |
           cd dist
-          ls -la
+          shopt -s nullglob
+          installers=(VietDub-*.exe VietDub-*.deb)
+          (( ${#installers[@]} > 0 ))
           python3 ../desktop_ui/github_release.py --repo "$RELEASE_REPO" VietDub-*.zip | tee ../check.txt
           {
             echo "**Windows:** tải \`VietDub-$VERSION-windows-x64-setup.exe\` rồi chạy để cài."
@@ -279,7 +290,7 @@ jobs:
             echo
             echo "| File | SHA-256 |"
             echo "|---|---|"
-            for file in VietDub-*.exe VietDub-*.deb; do
+            for file in "${installers[@]}"; do
               echo "| $file | $(sha256sum "$file" | cut -d' ' -f1) |"
             done
           } > ../notes.md
@@ -287,9 +298,9 @@ jobs:
           if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ]; then
             args+=(--target "$GITHUB_SHA")
           fi
-          if [ "$RELEASE_DRAFT" = "true" ]; then
+          if [ "$RELEASE_DRAFT" = "true" ] || (( ${#installers[@]} < 2 )); then
             args+=(--draft)
           fi
           gh release create "$VERSION" --repo "$RELEASE_REPO" "${args[@]}" \
-            --title "VietDub Studio $VERSION" --notes-file ../notes.md VietDub-*.exe VietDub-*.deb
+            --title "VietDub Studio $VERSION" --notes-file ../notes.md "${installers[@]}"
           cat ../notes.md >> "$GITHUB_STEP_SUMMARY"

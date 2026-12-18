@@ -51,6 +51,7 @@ exec "\$PWD/capcap_ui" "\$@"
 EOF
 chmod 755 "$dest/VietDub" "$dest/capcap_ui"
 printf 'Giải nén toàn bộ thư mục vào nơi có quyền ghi. Chạy VietDub để cài tài nguyên AI.\nGiữ kết nối mạng trong lần cài đầu. Khi có lỗi, chọn Thử lại hoặc Để sau.\n' > "$dest/README.txt"
+if [[ "${SKIP_PORTABLE_ZIP:-0}" == 1 ]]; then exit 0; fi
 cd "$out"
 test ! -e "$name-portable.zip"
 zip -1 -qr "$name-portable.zip" "$name"
