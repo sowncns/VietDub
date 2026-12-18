@@ -1,0 +1,20 @@
+[Unit]
+Description=VietDub OCR queue
+After=postgresql.service network.target
+Requires=postgresql.service
+[Service]
+User=vdocr
+WorkingDirectory=/opt/vietdub-ocr
+Environment=VIETDUB_PG_DSN=dbname=vietdub_ocr CAPCAP_DEVICE=cpu STUDIO_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/opt/vietdub-ocr/venv/bin/python -u app/ocr_postgres.py
+Restart=on-failure
+RestartSec=15
+MemoryMax=3G
+CPUQuota=120%
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+[Install]
+WantedBy=multi-user.target

@@ -21,3 +21,4 @@ rapidocr
 opencv-python-headless
 sherpa-onnx
 onnx>=1.17,<2
+psycopg[binary]>=3.2,<4

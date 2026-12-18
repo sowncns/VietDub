@@ -1566,7 +1566,10 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
         total_steps = max(1, int(round(duration * fps))) if duration > 0 else 300
     print(f"[OCR] Seeking {total_steps} frames at {fps} fps from video directly...")
     try:
-        if ocr_engine is None:
+        remote = ocr_engine is None and os.getenv("OCR_POSTGRES") == "1"
+        if remote and on_progress:
+            on_progress(0, "RapidOCR VPS (PostgreSQL)", "")
+        if ocr_engine is None and not remote:
             engine_started = time.perf_counter()
             backend = str(kwargs.get("ocr_backend") or kwargs.get("backend") or "").strip().lower()
             ocr_engine = _load_ocr_engine(backend=backend, lang=language)
@@ -1691,10 +1694,14 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 kind = gate.classify(cropped)
                 yield timestamp, kind, cropped if kind == "ocr" else None
 
-        for timestamp, kind, result in _ordered_ocr_frames(
-            samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
-            smart=kwargs.get("smart_ocr",False), progress=on_progress
-        ):
+        if remote:
+            from ocr_postgres import remote_frames
+            scanned = remote_frames(samples(), quality, language, profiling, kwargs.get("is_canceled"))
+        else:
+            scanned = _ordered_ocr_frames(
+                samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
+                smart=kwargs.get("smart_ocr", False), progress=on_progress)
+        for timestamp, kind, result in scanned:
             if kwargs.get("is_canceled") and kwargs["is_canceled"]():
                 raise InterruptedError("canceled")
             sampled_count += 1
