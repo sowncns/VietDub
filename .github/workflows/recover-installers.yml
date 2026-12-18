@@ -1,0 +1,47 @@
+name: Attach existing installers to a draft
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build and release run ID
+        required: true
+      version:
+        description: Existing tag and draft version
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Verify build origin, tag and draft
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$RUN_ID" =~ ^[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$api/git/ref/tags/$VERSION" --jq '.object.sha')
+          gh api "$api/actions/runs/$RUN_ID" | jq -e --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
+            .head_sha==$sha and .head_branch=="main" and .head_repository.full_name==$repo and
+            .path==".github/workflows/release.yml" and (.event=="workflow_dispatch" or .event=="push")'
+          id=$(gh api "$api/releases" --paginate | jq -r --arg tag "$VERSION" '.[]|select(.tag_name==$tag and .draft)|.id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          merge-multiple: true
+          path: dist
+      - name: Attach only the two installers
+        run: |
+          cd dist
+          files=("VietDub-$VERSION-linux-x64.deb" "VietDub-$VERSION-windows-x64-setup.exe")
+          sha256sum "${files[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          for file in "${files[@]}"; do
+            gh api --method POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$file" \
+              -H 'Content-Type: application/octet-stream' --input "$file" --jq '[.name,.size,.digest]'
+          done
