@@ -294,9 +294,18 @@ class _PipeReader:
         return False
 
 
+def _read_ahead(frames, executor):
+    """Decode just one future frame while the current one is being processed."""
+    pending = executor.submit(next, frames, None)
+    while (item := pending.result()) is not None:
+        pending = executor.submit(next, frames, None)
+        yield item
+
+
 def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration, source_rate=None, rife=None):
     """Use timestamps from FFmpeg's rotated, trimmed stream, with bounded buffering."""
     import av
+    from concurrent.futures import ThreadPoolExecutor
     import subprocess
     from fractions import Fraction
 
@@ -350,9 +359,17 @@ def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration, source_rat
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
             ) as proc:
                 try:
-                    with av.open(_PipeReader(proc.stdout), format="nut") as source:
+                    with (
+                        av.open(_PipeReader(proc.stdout), format="nut") as source,
+                        ThreadPoolExecutor(max_workers=1) as reader,
+                    ):
                         frames = ((left - start + float(f.pts * f.time_base), f.to_ndarray(format="rgb24"))
                                   for f in source.decode(video=0))
+                        video = source.streams.video[0]
+                        decoded_rate = video.average_rate
+                        budget = int(os.getenv("STUDIO_BUFFER_MB", "32")) * 1024**2
+                        if not preview and video.width * video.height * 3 <= budget:
+                            frames = _read_ahead(frames, reader)
                         if rife is not None:
                             from services.studio_rife import interpolate
                             frames = interpolate(frames, rife, int(opts["fps"]), left-start, right-start, source_rate)
@@ -365,7 +382,7 @@ def pipe_video(ffmpeg, job, restorer, size, progress, sink, duration, source_rat
                                 except (ValueError, ZeroDivisionError):
                                     rate = 0
                                 if rate <= 0:
-                                    rate = source.streams.video[0].average_rate or Fraction(25)
+                                    rate = decoded_rate or Fraction(25)
                                 if rife is not None:
                                     rate = Fraction(int(opts["fps"]))
                                 stream = output.add_stream("rawvideo", rate=rate)

@@ -375,7 +375,8 @@ StudioDialog {
             name:host.voiceIds[voiceBox.currentIndex] || "",speed:speedBox.value/100,
             enhance:["standard","advanced","anime","general","temporal"][enhancement.currentIndex],
             aiScale:[4,2][aiScale.currentIndex], aiDevice:["auto","cpu","gpu"][jobSettings.preferredAiDevice],precision:half.checked && half.enabled ? "fp16" : "fp32",
-            encoder:encoder.currentIndex ? "nvenc" : "cpu", compression:["balanced","high","small"][compression.currentIndex],
+            encoder:["auto","cpu","nvenc"][encoder.currentIndex] || "auto",
+            keepVideo:keepVideo.checked, compression:["balanced","high","small"][compression.currentIndex],
             denoise:denoise.value, height:[0,720,1080,1440][resolutionBox.currentIndex] || 0,
             voice:(flow.active ? flow.includeVoice : mix.checked) && !file ? (host.workspace.voicePath || "") : ""}, file || "")
     }
@@ -1239,8 +1240,14 @@ StudioDialog {
                                 id: encoder
                                 Layout.fillWidth: true
                                 readonly property string codec: "H.264"
-                                model: jobs.hardware.nvenc ? ["CPU · "+codec,"NVIDIA · NVENC "+codec] : ["CPU · "+codec]
+                                model: jobs.hardware.nvenc ? ["Tự động","CPU · "+codec,"NVIDIA · NVENC "+codec] : ["Tự động","CPU · "+codec]
                             }
+                        }
+
+                        StudioCheckBox {
+                            id: keepVideo
+                            visible: jobs.task === "export"
+                            text: "Giữ hình H.264 gốc nếu chỉ chỉnh âm thanh"
                         }
 
                         RowLayout {

@@ -224,6 +224,28 @@ def run_encoder(args, work, seconds, feed=None):
         return subprocess.CompletedProcess(command, status, stderr=errors.read())
 
 
+def video_encoder(opts, width, height, hevc):
+    quality = {"small":23,"high":16,"balanced":18}.get(opts.get("compression"),18)
+    cpu = ["-c:v","libx265" if hevc else "libx264","-preset","veryfast","-crf",str(quality)]
+    choice = opts.get("encoder", "cpu")
+    if choice not in ("auto", "nvenc"):
+        return cpu
+    gpu = ["-c:v","hevc_nvenc" if hevc else "h264_nvenc","-preset","p5",
+           "-rc","vbr","-cq",str(quality),"-b:v","0"]
+    try:
+        test = subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i",
+            f"color=s={width}x{height}","-frames:v","1",*gpu,"-f","null","-"],
+            capture_output=True,timeout=12)
+        if test.returncode == 0:
+            return gpu
+    except subprocess.TimeoutExpired:
+        pass
+    if choice == "nvenc":
+        raise ValueError("NVENC không khả dụng cho độ phân giải này. Chọn CPU để xuất.")
+    progress("NVENC không khả dụng · tự động chuyển sang CPU")
+    return cpu
+
+
 def render(job, work, output, clean=False, speech=False, omit_text=False):
     video = job["video"]
     opts = job["options"]
@@ -313,7 +335,18 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
     if not clean and not audio_only and ws.get("mirror",opts.get("mirror")):
         graph.append(f"[{v}]hflip[mirror]")
         v = "mirror"
-    if not audio_only and not clean:
+    # Only bypass the video graph for an explicit request and an untouched source.
+    copy_video = (
+        job["task"] == "export" and not clean and opts.get("keepVideo")
+        and stream.get("codec_name") == "h264" and not clips and not target
+        and not edge and not custom and enhance == "standard" and v == "0:V:0"
+        and not any(r["shown"] and not hidden.get(str(track_id(r))) for r in layers)
+    )
+    if copy_video:
+        progress("Giữ nguyên hình H.264 · bỏ qua mã hóa video")
+    elif not audio_only and not clean:
+        if job["task"] == "export" and opts.get("keepVideo"):
+            progress("Không thể giữ nguyên hình · mã hóa theo thiết lập đã chọn")
         progress(f"Khung xuất {cw} × {ch} · {enhance}")
         if enhance == "advanced":
             strength = min(8,max(0,int(opts.get("denoise",2))))
@@ -432,23 +465,17 @@ def render(job, work, output, clean=False, speech=False, omit_text=False):
     elif job["task"]=="frame":
         args += ["-frames:v","1","-an",str(output)]
     else:
-        quality = {"small":23,"high":16,"balanced":18}.get(opts.get("compression"),18)
         hevc = edge == 4320
-        encoder = ["-c:v","libx265" if hevc else "libx264","-preset","veryfast","-crf",str(quality)]
-        if not clean and opts.get("encoder")=="nvenc":
-            encoder = ["-c:v","hevc_nvenc" if hevc else "h264_nvenc","-preset","p5","-rc","vbr","-cq",str(quality),"-b:v","0"]
-            probe_size = f"{cw}x{ch}" if hevc else "256x256"
-            test = subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i",f"color=s={probe_size}","-frames:v","1",
-                                   *encoder,"-f","null","-"],capture_output=True,timeout=12)
-            if test.returncode:
-                raise ValueError("NVENC không khả dụng cho độ phân giải này. Chọn CPU để xuất.")
+        encoder = ["-c:v","copy"] if copy_video else video_encoder(opts if not clean else {"compression": opts.get("compression")}, cw, ch, hevc)
+        if job["task"] == "export":
+            progress("Video ·", encoder[1])
         if hevc:
             encoder += ["-tag:v", "hvc1"]
-        args += encoder + ["-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",str(output)]
+        args += encoder + ([] if copy_video else ["-pix_fmt","yuv420p"]) + ["-c:a","aac","-movflags","+faststart",str(output)]
     if os.getenv("STUDIO_THREADS"):
         threads = os.environ["STUDIO_THREADS"]
         args[1:1] = ["-filter_threads", threads, "-filter_complex_threads", threads, "-threads", threads]
-        if not audio_only:
+        if not audio_only and not copy_video:
             args[-1:-1] = ["-threads:v", threads]
     seconds = 0
     if job["task"] == "export" and not clean:
@@ -1590,9 +1617,19 @@ def run_task(job, work):
             raise ValueError("Không có khung hình tại mốc đã chọn.")
         if task == "export":
             progress("Đang lưu video…")
+        rendered = time.monotonic()
         shutil.move(result,target)
         if task == "export":
-            progress("Xuất video · 100%")
+            saved = time.monotonic()
+            total = max(.001, saved - began)
+            speed = ""
+            try:
+                frames = subprocess.check_output([FFPROBE,"-v","error","-select_streams","V:0",
+                    "-show_entries","stream=nb_frames","-of","csv=p=0",str(target)], timeout=5)
+                speed = f" · {int(frames)/total:.1f} FPS"
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Optional stats must not fail a completed export.
+            progress(f"Xuất video · 100% · xử lý {rendered-began:.2f}s · lưu {saved-rendered:.2f}s · tổng {total:.2f}s{speed}")
         response = {"path":str(target)}
         if task == "preview":
             elapsed = max(.001,time.monotonic()-began)
