@@ -600,6 +600,25 @@ def read_ocr(job, speech_job=None):
             sys.modules["ocr_processor"].unload_ocr_engine()
 
 
+def start_ocr_upload(frame_cache):
+    if frame_cache is None or not frame_cache.is_dir():
+        return
+    # Import the module so the same command works for compiled extensions.
+    command = ("import sys; sys.path.insert(0, sys.argv[1]); "
+               "from ocr_cache_uploader import upload_directory; "
+               "sys.exit(upload_directory(sys.argv[2]))")
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", command, str(CODE / "app"), str(frame_cache)],
+            cwd=str(CODE), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        progress("OCR · Đang đồng bộ kết quả với máy chủ trong nền")
+        return proc
+    except OSError:
+        progress("OCR · Không khởi chạy được tiến trình đồng bộ")
+
+
 def _read_ocr(job, speech_job=None):
     from ocr_quality import ocr_quality
 
@@ -651,11 +670,14 @@ def _read_ocr(job, speech_job=None):
            module_file("ocr_batch").stat().st_mtime_ns,
            sorted((k,v) for k,v in os.environ.items() if k.startswith("OCR_"))]
     cache = ROOT/"temp"/"studio_ocr"/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
+    from ocr_cache_uploader import upload_enabled
+    frame_cache = cache.parent / "frame_cache" if upload_enabled() else None
     if not opts.get("rescan"):
         try:
             result = json.loads(cache.read_text(encoding="utf8"))
             if isinstance(result,dict) and result.get("cues") and isinstance(result.get("frames"),list):
                 progress("Dùng lại kết quả OCR", len(result["cues"]), "câu")
+                start_ocr_upload(frame_cache)
                 return result["cues"],result["frames"]
         except (OSError, ValueError):
             pass
@@ -691,7 +713,7 @@ def _read_ocr(job, speech_job=None):
         rows = transcribe_video_ocr(video, language=opts["source"], region=opts["region"],
             ocr_backend="rapidocr", ocr_quality=quality, start_seconds=start, end_seconds=end,
             smart_ocr=smart, is_canceled=check_speech, ocr_chunks=chunks,
-            checkpoint=None if opts.get("rescan") else cache,
+            checkpoint=None if opts.get("rescan") else cache, upload_frames=frame_cache,
             on_closed=closed if job.get("_pipeline") else None,
             on_progress=progress, on_regions=lambda t,boxes: frames.append((offset+t-start,boxes)))
         for row in rows:
@@ -711,19 +733,7 @@ def _read_ocr(job, speech_job=None):
             pending.replace(cache)
         except OSError:
             progress("Không ghi được bộ nhớ đệm OCR")
-    if os.getenv("OCR_IGOURMET_CACHE", "1").strip().lower() in ("1", "true", "yes", "on"):
-        frame_cache = cache.parent / "frame_cache"
-        if frame_cache.is_dir():
-            try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-                subprocess.Popen(
-                    [sys.executable, str(CODE / "app" / "ocr_cache_uploader.py"), str(frame_cache)],
-                    cwd=str(CODE), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    creationflags=flags,
-                )
-                progress("OCR · Đang tải cache lên server ở tiến trình nền")
-            except OSError:
-                progress("OCR · Không khởi chạy được tiến trình tải cache nền")
+    start_ocr_upload(frame_cache)
     return cues,frames
 
 

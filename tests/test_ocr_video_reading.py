@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -180,7 +181,8 @@ class TestExactCropDedup(unittest.TestCase):
             proc = MagicMock()
             proc.stdout = io.BytesIO(b"".join(c.tobytes() for c in crops))
             regions = []
-            with (patch.dict(os.environ, OCR_SUBTITLE_RECT=".125,.125,.75,.75", CAPCAP_OCR_FFMPEG_PIPE="1"),
+            with (tempfile.TemporaryDirectory() as spool,
+                  patch.dict(os.environ, OCR_SUBTITLE_RECT=".125,.125,.75,.75", CAPCAP_OCR_FFMPEG_PIPE="1"),
                   patch.object(ocr_processor, "EXACT_HASH_THRESHOLD", .1),
                   patch.object(ocr_processor, "_MAX_EXACT_CROP_BYTES", limit),
                   patch.object(ocr_processor, "_open_video", return_value=Capture()),
@@ -191,8 +193,10 @@ class TestExactCropDedup(unittest.TestCase):
                   patch.object(ocr_processor, "_crop_hash", wraps=ocr_processor._crop_hash) as fingerprint):
                 options = {"frame_read_mode": "sequential"} if reader == "opencv" else {}
                 cues = ocr_processor.transcribe_video_ocr(
-                    "synthetic.mp4", fps=4, ocr_engine=object(), language="en",
+                    "synthetic.mp4", fps=4, ocr_engine=object(), language="en", upload_frames=Path(spool),
                     on_regions=lambda ts, boxes: regions.append((ts, tuple(boxes))), **options)
+                frames = [json.loads(p.read_text()) for p in Path(spool).glob("*.json")]
+                self.assertEqual(sorted(f[0] for f in frames), [["A1"], ["A8"]])
             self.assertEqual(pipe.call_count, int(reader == "ffmpeg"))
             return cues, regions, recognize_frame.call_count, fingerprint.call_count
 

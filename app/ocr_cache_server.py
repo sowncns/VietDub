@@ -6,6 +6,7 @@ backend contract is documented in docs/ocr-cache-api.md.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 import requests
@@ -41,19 +42,25 @@ class SharedOcrCache:
         except (OSError, requests.RequestException, ValueError):
             return {}
 
-    def store(self, items: dict[str, Any]) -> None:
+    def store(self, items: dict[str, Any]) -> bool:
         if not self.enabled or not items:
-            return
+            return False
         try:
-            response = self.session.post(
-                self.base_url + "/store",
-                json={"items": items},
-                timeout=(3, 10),
-                headers={"User-Agent": "VietDub-Studio/1.0"},
-            )
-            if response.status_code in (404, 405):
-                self.enabled = False
-                return
-            response.raise_for_status()
+            for attempt in range(2):
+                response = self.session.post(
+                    self.base_url + "/store",
+                    json={"items": items},
+                    timeout=(3, 10),
+                    headers={"User-Agent": "VietDub-Studio/1.0"},
+                    allow_redirects=False,
+                )
+                if response.status_code != 429 or attempt:
+                    break
+                time.sleep(61)
+            if response.status_code != 200:
+                return False
+            result = response.json()
+            return (isinstance(result, dict) and result.get("ok") is True
+                    and result.get("stored") == len(items))
         except (OSError, requests.RequestException, ValueError):
-            return
+            return False

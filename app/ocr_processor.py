@@ -1835,7 +1835,7 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
 
         gate = _OcrSampleGate(profiling)
 
-        def samples():
+        def raw_samples():
             read_count = 0
             pipe_info = None
             use_ffmpeg_pipe = (
@@ -1916,6 +1916,25 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 kind = gate.classify(cropped)
                 yield timestamp, kind, cropped if kind == "ocr" else None
 
+        # GPU, multi-worker and forced scans bypass CropCheckpoint. Keep only
+        # digests while frames are in flight, never references to the crops.
+        upload_dir = kwargs.get("upload_frames")
+        journal_active = (kwargs.get("checkpoint") and workers == 1
+                          and getattr(ocr_engine, "_studio_cuda_detector", False) is not True
+                          and quality != "adaptive" and not remote
+                          and int(os.getenv("STUDIO_OCR_ROOM_MB", "1024")) > 0)
+        pending_keys = {}
+        if upload_dir is not None and not journal_active:
+            from ocr_batch import frame_key, write_frame
+
+            def samples():
+                for t, kind, crop in raw_samples():
+                    if crop is not None:
+                        pending_keys[t] = frame_key(ocr_engine, crop, detector_size, language)
+                    yield t, kind, crop
+        else:
+            samples = raw_samples
+
         chunks = int(kwargs.get("ocr_chunks", 1))
         limit = 1
         if (chunks != 1 and os.getenv("OCR_CASCADE") != "1" and detector_size and effective_end-start_seconds > 10
@@ -1976,6 +1995,10 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
             sampled_count += 1
             if kind == "ocr":
                 texts, frame_scores = result
+                key = pending_keys.pop(timestamp, None)
+                if key is not None:
+                    write_frame(upload_dir / f"{key}.json",
+                                [list(texts), getattr(texts, "regions", ()), list(frame_scores)])
                 ocr_count += 1
             else:
                 skip_count += 1

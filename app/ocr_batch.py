@@ -200,6 +200,29 @@ def calibrated_frames(samples, limit, single, batch, report, budget):
             yield t, kind, crop, next(ready) if ready is not None and crop is not None else None
 
 
+def frame_key(engine, crop, detector_size, language):
+    import hashlib
+
+    spec = ("frame-v2", getattr(engine, "_studio_pack", None), crop.shape, detector_size, language)
+    digest = hashlib.sha256(str(spec).encode())
+    digest.update(crop if crop.flags.c_contiguous else crop.tobytes())
+    return digest.hexdigest()
+
+
+def write_frame(path, data):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        content = json.dumps(data, ensure_ascii=False, default=float).encode("utf8")
+        # Preserve the upload receipt when a forced scan confirms the same result.
+        if path.exists() and path.read_bytes() == content:
+            return
+        temporary.write_bytes(content)
+        temporary.replace(path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 class CropCheckpoint:
     """Cache CPU inference only. Replay the gate and timeline in source order."""
 
@@ -248,12 +271,7 @@ class CropCheckpoint:
                 pending.unlink()
 
     def __call__(self, engine, crop, **kwargs):
-        import hashlib
-
-        digest = hashlib.sha256(str(("frame-v2", getattr(engine, "_studio_pack", None), crop.shape,
-                                     kwargs["detector_size"], kwargs["language"])).encode())
-        digest.update(crop if crop.flags.c_contiguous else crop.tobytes())
-        key = digest.hexdigest()
+        key = frame_key(engine, crop, kwargs["detector_size"], kwargs["language"])
         # Keep metadata only. Never retain full images between ten-second windows.
         room = int(os.getenv("STUDIO_OCR_ROOM_MB", "1024"))
         limit = min(8192, max(0, room - 256) * 2)
@@ -301,12 +319,6 @@ class CropCheckpoint:
         if limit:
             self.recent[key] = self.entries[key]
         if int(os.getenv("STUDIO_OCR_ROOM_MB", "1024")) > 0:
-            try:
-                self.global_dir.mkdir(parents=True, exist_ok=True)
-                temporary = global_path.with_suffix(f".{os.getpid()}.tmp")
-                temporary.write_text(json.dumps(self.entries[key], ensure_ascii=False), encoding="utf8")
-                temporary.replace(global_path)
-            except (OSError, TypeError, ValueError):
-                pass
+            write_frame(global_path, self.entries[key])
         self.dirty = True
         return lines, scores

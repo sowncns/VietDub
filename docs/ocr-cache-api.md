@@ -23,7 +23,12 @@ OCR model, detector size, and language. A stored item has this shape.
 `{ "items": { "key": { ... } } }`.
 
 `POST /store` accepts `{ "items": { "key": { ... } } }` and returns
-`{ "ok": true }`.
+`{ "ok": true, "stored": 1 }` for one successfully stored item.
 
-The client is disabled by default. Enable it with `OCR_IGOURMET_CACHE=1`.
+Upload is off by default. Create `~/.config/VietDub/ocr-upload.enabled` for
+one account or set `VIETDUB_OCR_UPLOAD=1` for the worker. Setting this variable
+to 0 overrides the marker and the legacy `OCR_IGOURMET_CACHE` switch.
+After a scan the worker sends all valid frame files in batches of up to 128.
+Per-server receipts skip unchanged files. Failed batches retry on the next scan.
+Older video summaries lack crop hashes and require a rescan.
 When the route is absent or unreachable, OCR continues with the local cache.
