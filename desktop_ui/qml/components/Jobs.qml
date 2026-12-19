@@ -436,7 +436,7 @@ StudioDialog {
                     const level = host.subtitleIds.length
                     const y = level <= slotsBelow ? r.py+level*step : Math.max(0,r.py-(level-Math.max(0,slotsBelow))*step)
                     rows.push(Object.assign({},r,{subtitleTrack:next,language:response.language || codes[targetBox.currentIndex+1],
-                        original:response.cues[i].sourceCaption || r.caption,caption:response.cues[i].text,sourceType:"translation",locked:false,
+                        original:response.cues[i].sourceCaption || r.caption,caption:response.cues[i].text,sourceType:"translation",locked:false,backdrop:false,
                         translationRun:response.translationRun || "",translationIndex:i,apiMode:!!response.cues[i].apiMode,
                         draftCaption:response.cues[i].text,translationStyleId:response.translationPreset || "",
                         translationSource:response.sourceLanguage || "",shareEligible:!!response.shareEligible && host.trainingConsent.sharingAllowed,

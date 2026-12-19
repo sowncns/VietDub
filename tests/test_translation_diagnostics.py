@@ -48,6 +48,23 @@ class TestTranslationDiagnostics(unittest.TestCase):
                       "completion_tokens_details": {"reasoning_tokens": 60}},
         })
 
+    def test_deepseek_empty_length_retry(self):
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return self.response(None, "length") if len(requests) == 1 else self.response()
+
+        provider = self.make_provider(handler, "deepseek")
+        provider.base_url = "https://api.deepseek.com"
+        provider.model_name = "deepseek-flash"
+        result = provider.polish_batch(source_texts=["你好"], src_lang="zh", target_lang="vi",
+                                       max_tokens=1024, max_retries=2)
+        self.assertEqual(result[0], ["Xin chào"])
+        self.assertEqual([r["max_tokens"] for r in requests], [1024, 2048])
+        for params in requests:
+            self.assertEqual(params["thinking"], {"type": "disabled"})
+
     def test_sdk_retry_logs_actual_http_attempts_without_changing_parameters(self):
         requests = []
 

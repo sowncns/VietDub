@@ -90,17 +90,21 @@ Item {
                 anchors.fill: parent
                 visible: box.editing || box.grouped
                 color: "transparent"
+                // Subtitle bounds are a wrapping guide, often much wider than the text.
+                border.width: kind === 0 ? 0 : 1
                 border.color: "#8dbdff"
-                Rectangle { visible: box.editing; anchors.right: parent.right; anchors.bottom: parent.bottom; width: 11; height: 11; color: "white" }
+                Rectangle { visible: box.editing && (kind !== 0 || hitArea.atHandle); anchors.right: parent.right; anchors.bottom: parent.bottom; width: 11; height: 11; color: "white" }
             }
             MouseArea {
+                id: hitArea
+                readonly property bool atHandle: containsMouse && mouseX > width-14 && mouseY > height-14
                 anchors.fill: parent
                 enabled: !canvas.app.playerView.playing && !model.locked && !canvas.app.lockedTrack(box.trackId) && (!canvas.selection.layerTrack || box.grouped)
                 hoverEnabled: true
                 property point origin
                 property rect initial
                 property bool resize
-                cursorShape: mouseX > width-14 && mouseY > height-14 ? Qt.SizeFDiagCursor : Qt.SizeAllCursor
+                cursorShape: box.editing && atHandle ? Qt.SizeFDiagCursor : Qt.SizeAllCursor
                 onPressed: mouse => {
                     origin = mapToItem(canvas,mouse.x,mouse.y)
                     initial = Qt.rect(px,py,pw,ph)

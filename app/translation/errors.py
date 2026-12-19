@@ -56,6 +56,8 @@ def translation_failure_reason(error: Exception) -> str:
         return "AI service did not respond within the time limit."
     if "connectionerror" in message or "connecterror" in message or "connection failed" in message:
         return "Could not connect to the AI service."
+    if "empty response: token limit" in message:
+        return "AI đã hết giới hạn token trước khi trả lời. Hãy dịch ít câu hơn mỗi lần."
     if "empty response" in message:
-        return "AI returned an empty response."
+        return "AI trả về nội dung trống. Hãy thử dịch lại hoặc chọn model khác."
     return "AI translation failed for an unknown reason."

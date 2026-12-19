@@ -17,6 +17,20 @@ from ..srt_utils import parse_numbered_line_items, validate_texts
 REQUEST_LOG_INTERVAL = 20.0
 
 
+def configure_deepseek(params, base_url):
+    # Keep the output budget for the actual translation, including small probes.
+    if base_url.rstrip("/") in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+        params["extra_body"] = {"thinking": {"type": "disabled"}}
+        return True
+    return False
+
+
+def completion_text(response):
+    if not response.choices:
+        return ""
+    return (response.choices[0].message.content or "").strip()
+
+
 class OpenAICompatiblePolisherProvider:
     supports_context_updates = True
     """Reusable numbered-subtitle provider for OpenAI-compatible services."""
@@ -147,6 +161,9 @@ class OpenAICompatiblePolisherProvider:
             "timeout": timeout,
         }
 
+        if configure_deepseek(kwargs, self.base_url):
+            return kwargs
+
         if is_ollama:
             try:
                 num_ctx = int(os.getenv("CAPCAP_OLLAMA_NUM_CTX") or "16384")
@@ -217,7 +234,10 @@ class OpenAICompatiblePolisherProvider:
             try:
                 response = self._create_completion(client, kwargs, operation="context",
                                                    attempt=attempt, max_retries=max_retries)
-                return (response.choices[0].message.content or "").strip()
+                text = completion_text(response)
+                if not text:
+                    raise TranslationProviderError("Empty response text")
+                return text
             except Exception as e:
                 last_exception = e
                 last_error = self._safe_error(e)
@@ -292,9 +312,17 @@ class OpenAICompatiblePolisherProvider:
                 )
                 response = self._create_completion(client, kwargs, operation="batch",
                                                    attempt=attempt, max_retries=max_retries)
-                text = (response.choices[0].message.content or "").strip()
+                text = completion_text(response)
                 if not text:
-                    raise Exception("Empty response text")
+                    choice = response.choices[0] if response.choices else None
+                    if getattr(choice, "finish_reason", None) == "length":
+                        budget = kwargs.get("max_tokens", 0)
+                        if (kwargs.get("extra_body", {}).get("thinking") and
+                                budget < 16384 and attempt < max_retries):
+                            max_tokens = min(16384, budget * 2)
+                            continue
+                        raise TranslationProviderError("Empty response: token limit")
+                    raise TranslationProviderError("Empty response text")
 
                 parsed = None
                 if tracker is not None:

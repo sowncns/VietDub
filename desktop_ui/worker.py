@@ -777,6 +777,7 @@ def api_credential(opts, action):
 
 def check_api(opts):
     from openai import OpenAI
+    from translation.providers.gemini_polisher import completion_text, configure_deepseek
     from urllib.parse import urlsplit
     provider = opts.get("provider")
     model = opts.get("model", "").strip()
@@ -795,14 +796,16 @@ def check_api(opts):
                 endpoint.scheme == "http" and endpoint.hostname in ("localhost","127.0.0.1","::1"))):
             return {"error": "Dùng địa chỉ HTTPS hoặc máy chủ cục bộ."}
         params = dict(model=model, messages=[{"role":"user","content":"Reply with OK."}])
-        if endpoint.hostname == "api.openai.com" and model.startswith("gpt-5"):
+        if configure_deepseek(params, url):
+            params.update(max_tokens=64)
+        elif endpoint.hostname == "api.openai.com" and model.startswith("gpt-5"):
             params.update(max_completion_tokens=64, reasoning_effort="low")
         else:
             params.update(max_tokens=16)
         with OpenAI(api_key=key, base_url=url, timeout=15.0, max_retries=0) as client:
             reply = client.chat.completions.create(**params)
-            if not reply.choices:
-                return {"error": "Dịch vụ chưa trả về kết quả hợp lệ."}
+            if not completion_text(reply):
+                return {"error": "Đã kết nối nhưng model trả về nội dung trống. Thử lại hoặc đổi model."}
         return {"message": "Kết nối thành công · " + model}
     except Exception as exc:
         code = getattr(exc, "status_code", None)

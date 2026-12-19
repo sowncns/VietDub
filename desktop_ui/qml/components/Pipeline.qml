@@ -53,6 +53,7 @@ StudioDialog {
         reuseVoice = !!host.workspace.voicePath
     }
     function prepare() {
+        optionsView.contentY = 0
         manual = false
         voiceUrl = ""
         runId = newRunId()
@@ -200,275 +201,290 @@ StudioDialog {
             }
         }
 
-        RowLayout {
+        // Keep the action row inside the popup even when extra options appear.
+        Flickable {
+            id: optionsView
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 14
+            Layout.minimumHeight: 0
+            clip: true
+            contentWidth: width
+            contentHeight: optionsRow.height
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-            // Left Column: 4 Pipeline Steps
-            ColumnLayout {
-                Layout.minimumWidth: 440
-                Layout.preferredWidth: 455
-                Layout.fillHeight: true
-                enabled: !flow.active && !flow.jobs.checking
-                spacing: 6
+            RowLayout {
+                id: optionsRow
+                width: optionsView.width - 12
+                height: Math.max(optionsView.height, implicitHeight)
+                spacing: 14
 
-                RowLayout {
-                    spacing: 8
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        model: flow.jobs.languages
-                        currentIndex: flow.jobs.sourceIndex
-                        onActivated: flow.jobs.sourceIndex = currentIndex
+                // Left Column: 4 Pipeline Steps
+                ColumnLayout {
+                    Layout.minimumWidth: 440
+                    Layout.preferredWidth: 455
+                    Layout.fillHeight: true
+                    enabled: !flow.active && !flow.jobs.checking
+                    spacing: 6
+
+                    RowLayout {
+                        spacing: 8
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.languages
+                            currentIndex: flow.jobs.sourceIndex
+                            onActivated: flow.jobs.sourceIndex = currentIndex
+                        }
+                        Label { text: "→"; color: Theme.muted }
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.languages.slice(1)
+                            currentIndex: flow.jobs.targetIndex
+                            onActivated: flow.jobs.targetIndex = currentIndex
+                        }
                     }
-                    Label { text: "→"; color: Theme.muted }
-                    StudioComboBox {
+
+                    component Step: Rectangle {
+                        default property alias contents: line.data
                         Layout.fillWidth: true
-                        model: flow.jobs.languages.slice(1)
-                        currentIndex: flow.jobs.targetIndex
-                        onActivated: flow.jobs.targetIndex = currentIndex
+                        Layout.preferredHeight: flow.height < 590 ? 45 : 50
+                        radius: 8
+                        property string taskKey: ""
+                        readonly property int stepIndex: flow.steps.indexOf(taskKey)
+                        readonly property bool done: stepIndex >= 0 && stepIndex < flow.current
+                        readonly property bool processing: flow.active && stepIndex === flow.current
+                        color: processing ? Theme.accentSoft : Theme.cardBg
+                        border.width: 1
+                        border.color: done ? Theme.success : processing ? Theme.accent : Theme.borderSubtle
+                        RowLayout { id: line; anchors.fill: parent; anchors.margins: 7; spacing: 8 }
                     }
-                }
 
-                component Step: Rectangle {
-                    default property alias contents: line.data
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: flow.height < 590 ? 45 : 50
-                    radius: 8
-                    property string taskKey: ""
-                    readonly property int stepIndex: flow.steps.indexOf(taskKey)
-                    readonly property bool done: stepIndex >= 0 && stepIndex < flow.current
-                    readonly property bool processing: flow.active && stepIndex === flow.current
-                    color: processing ? Theme.accentSoft : Theme.cardBg
-                    border.width: 1
-                    border.color: done ? Theme.success : processing ? Theme.accent : Theme.borderSubtle
-                    RowLayout { id: line; anchors.fill: parent; anchors.margins: 7; spacing: 8 }
-                }
+                    component RunButton: StudioButton {
+                        required property string task
+                        objectName: "runStep" + flow.number(task)
+                        visible: flow.manual
+                        highlighted: true
+                        Layout.preferredWidth: 172
+                        Layout.preferredHeight: 32
+                        enabled: flow.ready
+                        onClicked: flow.runStep(task)
+                    }
 
-                component RunButton: StudioButton {
-                    required property string task
-                    objectName: "runStep" + flow.number(task)
-                    visible: flow.manual
-                    highlighted: true
-                    Layout.preferredWidth: 172
-                    Layout.preferredHeight: 32
-                    enabled: flow.ready
-                    onClicked: flow.runStep(task)
-                }
+                    // Step 1: Recognition
+                    Step {
+                        taskKey: flow.manual && flow.existing.length ? "original" : flow.recognitionTask
+                        RunButton { text: "1 · Xuất SRT gốc"; task: flow.existing.length ? "original" : flow.recognitionTask }
+                        StudioCheckBox {
+                            id: recognize
+                            visible: !flow.manual
+                            text: "1 · SRT gốc"
+                            enabled: !flow.existing.length
+                            onToggled: if (!checked && !flow.existing.length) { translate.checked = false; voice.checked = false }
+                        }
+                        StudioComboBox {
+                            id: method
+                            objectName: "recognitionMethod"
+                            Layout.fillWidth: true
+                            visible: !flow.existing.length
+                            model: ["Giọng nói (STT)", "Quét chữ (OCR)", "OCR + STT"]
+                        }
+                        Label {
+                            visible: !!flow.existing.length
+                            text: "✓ Dùng " + flow.existing.length + " câu có sẵn"
+                            color: Theme.success
+                            font.bold: true
+                            font.pixelSize: 12
+                        }
+                    }
 
-                // Step 1: Recognition
-                Step {
-                    taskKey: flow.manual && flow.existing.length ? "original" : flow.recognitionTask
-                    RunButton { text: "1 · Xuất SRT gốc"; task: flow.existing.length ? "original" : flow.recognitionTask }
+                    RowLayout {
+                        visible: recognize.checked && method.currentIndex > 0
+                        spacing: 6
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.regions
+                            currentIndex: flow.jobs.regionIndex
+                            onActivated: index => { flow.jobs.selectRegion(index); currentIndex = Qt.binding(() => flow.jobs.regionIndex) }
+                        }
+                        StudioButton {
+                            text: flow.jobs.regionIndex === 3 ? "Chỉnh vùng" : "Khoanh vùng"
+                            onClicked: flow.jobs.selectRegion(3)
+                        }
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.qualityNames
+                            currentIndex: flow.jobs.qualityIndex
+                            onActivated: flow.jobs.qualityIndex = currentIndex
+                        }
+                    }
+
+                    RowLayout {
+                        visible: recognize.checked && !flow.existing.length && flow.recognitionTask !== "ocr"
+                        spacing: 8
+                        Label { text: "Model STT"; color: Theme.textSecondary; font.pixelSize: 12 }
+                        StudioComboBox {
+                            objectName: "stepRecognizer"
+                            Accessible.name: "Model nhận dạng giọng nói"
+                            Layout.fillWidth: true
+                            model: flow.jobs.recognizerNames
+                            currentIndex: flow.jobs.recognizerIndex
+                            onActivated: index => flow.jobs.recognizerIndex = index
+                        }
+                    }
+
                     StudioCheckBox {
-                        id: recognize
-                        visible: !flow.manual
-                        text: "1 · SRT gốc"
-                        enabled: !flow.existing.length
-                        onToggled: if (!checked && !flow.existing.length) { translate.checked = false; voice.checked = false }
+                        visible: !flow.existing.length && method.currentIndex > 0
+                        text: "Lọc logo kênh cố định và di động"
+                        checked: flow.jobs.filterLogo
+                        onToggled: flow.jobs.filterLogo = checked
                     }
-                    StudioComboBox {
-                        id: method
-                        objectName: "recognitionMethod"
-                        Layout.fillWidth: true
-                        visible: !flow.existing.length
-                        model: ["Giọng nói (STT)", "Quét chữ (OCR)", "OCR + STT"]
+
+                    // Step 2: Translation
+                    Step {
+                        taskKey: "translate"
+                        RunButton { text: "2 · Xuất SRT đã dịch"; task: "translate"; enabled: flow.ready && flow.canTranslate }
+                        StudioCheckBox {
+                            id: translate
+                            visible: !flow.manual
+                            text: "2 · Dịch SRT"
+                            enabled: flow.hasText && !flow.existing.some(r => r.locked)
+                        }
+                        StudioComboBox {
+                            id: servicePicker
+                            objectName: "stepProvider"
+                            Layout.fillWidth: true
+                            Accessible.name: "Dịch vụ dịch phụ đề"
+                            model: flow.jobs.providerLabels
+                            currentIndex: flow.jobs.selectedProvider
+                            onActivated: index => flow.jobs.switchProvider(index)
+                        }
                     }
+
+                    // Step 3: Voice Dubbing
+                    Step {
+                        taskKey: "voice"
+                        RunButton {
+                            text: "3 · Xuất giọng WAV"
+                            task: "voice"
+                            enabled: flow.ready && flow.existing.length > 0 && flow.voiceReady
+                        }
+                        StudioCheckBox {
+                            id: voice
+                            visible: !flow.manual
+                            text: "3 · Giọng WAV"
+                            enabled: flow.hasText && flow.host.voiceIds.length > 0
+                        }
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            enabled: flow.manual || voice.checked
+                            model: flow.host.voiceLabels
+                            currentIndex: flow.jobs.voiceIndex
+                            onActivated: flow.jobs.voiceIndex = currentIndex
+                            displayText: count ? currentText : "Chưa có giọng"
+                        }
+                    }
+
+                    RowLayout {
+                        visible: flow.manual || voice.checked
+                        spacing: 8
+                        Label { text: "Căn lời thoại"; color: Theme.textSecondary; font.pixelSize: 12 }
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.syncModes
+                            currentIndex: flow.jobs.syncIndex
+                            onActivated: flow.jobs.syncIndex = currentIndex
+                        }
+                    }
+
+                    // Step 4: Render MP4
+                    Step {
+                        taskKey: "export"
+                        RunButton { text: "4 · Xuất video MP4"; task: "export" }
+                        StudioCheckBox { id: render; visible: !flow.manual; text: "4 · Xuất MP4" }
+                        Label { text: flow.jobs.pixels; visible: !!text; font.family: "Consolas"; font.pixelSize: 12; color: "#a8caff" }
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.enhancementNames
+                            currentIndex: flow.jobs.enhancementIndex
+                            onActivated: flow.jobs.enhancementIndex = currentIndex
+                        }
+                        StudioComboBox {
+                            Layout.fillWidth: true
+                            model: flow.jobs.resolutions
+                            currentIndex: flow.jobs.resolutionIndex
+                            onActivated: flow.jobs.resolutionIndex = currentIndex
+                        }
+                    }
+
+                    ExportFolder { visible: flow.manual || render.checked; jobs: flow.jobs; enabled: !flow.active && !flow.jobs.running }
+
+                    RowLayout {
+                        visible: flow.manual ? !!flow.host.workspace.voicePath : render.checked && (voice.checked || flow.reuseVoice)
+                        spacing: 8
+                        StudioCheckBox { visible: flow.manual; text: "Dùng giọng đã tạo"; checked: flow.reuseVoice; onClicked: flow.reuseVoice = checked }
+                        Label { text: "Âm gốc"; color: Theme.textSecondary; font.pixelSize: 12 }
+                        StudioSlider { id: originalLevel; Layout.fillWidth: true; value: 0.2; stepSize: 0.05 }
+                        Label { text: Math.round(originalLevel.value * 100) + "%"; Layout.preferredWidth: 38; color: Theme.muted; font.pixelSize: 12 }
+                    }
+
                     Label {
-                        visible: !!flow.existing.length
-                        text: "✓ Dùng " + flow.existing.length + " câu có sẵn"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Theme.muted
+                        font.pixelSize: 12
+                        text: "Phụ đề và âm thanh lưu tại output/Studio. " +
+                            (!flow.manual && render.checked && !voice.checked ? (flow.reuseVoice && !translate.checked ? "Dùng lại giọng vừa tạo." : "Xuất kèm âm thanh gốc.") : "")
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+
+                // Right Column: API Credentials, Style & Live Log
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 360
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: flow.manual
+                        wrapMode: Text.Wrap
+                        color: "#9ec3ff"
+                        font.pixelSize: 12
+                        text: "Bấm nút xanh ở từng bước để chạy kiểm tra riêng lẻ. Tệp WAV chỉ chứa giọng đọc."
+                    }
+
+                    SectionCard {
+                        visible: ((flow.manual || translate.checked) && flow.jobs.testable && !flow.active) || (flow.manual || translate.checked)
+                        title: "Cấu hình AI & Văn phong dịch"
+
+                        ApiFields {
+                            jobs: flow.jobs
+                            visible: (flow.manual || translate.checked) && flow.jobs.testable && !flow.active
+                        }
+                        TranslationStyle {
+                            jobs: flow.jobs
+                            visible: flow.manual || translate.checked
+                            enabled: !flow.active
+                            compact: true
+                        }
+                    }
+
+                    Label {
+                        visible: flow.manual && !!flow.lastResult && !flow.jobs.testable
+                        Layout.fillWidth: true
+                        text: flow.lastResult
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
                         color: Theme.success
-                        font.bold: true
                         font.pixelSize: 12
                     }
+
+                    LogBox { jobs: flow.jobs; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 140 }
                 }
-
-                RowLayout {
-                    visible: recognize.checked && method.currentIndex > 0
-                    spacing: 6
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        model: flow.jobs.regions
-                        currentIndex: flow.jobs.regionIndex
-                        onActivated: index => { flow.jobs.selectRegion(index); currentIndex = Qt.binding(() => flow.jobs.regionIndex) }
-                    }
-                    StudioButton {
-                        text: flow.jobs.regionIndex === 3 ? "Chỉnh vùng" : "Khoanh vùng"
-                        onClicked: flow.jobs.selectRegion(3)
-                    }
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        model: flow.jobs.qualityNames
-                        currentIndex: flow.jobs.qualityIndex
-                        onActivated: flow.jobs.qualityIndex = currentIndex
-                    }
-                }
-
-                RowLayout {
-                    visible: recognize.checked && !flow.existing.length && flow.recognitionTask !== "ocr"
-                    spacing: 8
-                    Label { text: "Model STT"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    StudioComboBox {
-                        objectName: "stepRecognizer"
-                        Accessible.name: "Model nhận dạng giọng nói"
-                        Layout.fillWidth: true
-                        model: flow.jobs.recognizerNames
-                        currentIndex: flow.jobs.recognizerIndex
-                        onActivated: index => flow.jobs.recognizerIndex = index
-                    }
-                }
-
-                StudioCheckBox {
-                    visible: !flow.existing.length && method.currentIndex > 0
-                    text: "Lọc logo kênh cố định và di động"
-                    checked: flow.jobs.filterLogo
-                    onToggled: flow.jobs.filterLogo = checked
-                }
-
-                // Step 2: Translation
-                Step {
-                    taskKey: "translate"
-                    RunButton { text: "2 · Xuất SRT đã dịch"; task: "translate"; enabled: flow.ready && flow.canTranslate }
-                    StudioCheckBox {
-                        id: translate
-                        visible: !flow.manual
-                        text: "2 · Dịch SRT"
-                        enabled: flow.hasText && !flow.existing.some(r => r.locked)
-                    }
-                    StudioComboBox {
-                        id: servicePicker
-                        objectName: "stepProvider"
-                        Layout.fillWidth: true
-                        Accessible.name: "Dịch vụ dịch phụ đề"
-                        model: flow.jobs.providerLabels
-                        currentIndex: flow.jobs.selectedProvider
-                        onActivated: index => flow.jobs.switchProvider(index)
-                    }
-                }
-
-                // Step 3: Voice Dubbing
-                Step {
-                    taskKey: "voice"
-                    RunButton {
-                        text: "3 · Xuất giọng WAV"
-                        task: "voice"
-                        enabled: flow.ready && flow.existing.length > 0 && flow.voiceReady
-                    }
-                    StudioCheckBox {
-                        id: voice
-                        visible: !flow.manual
-                        text: "3 · Giọng WAV"
-                        enabled: flow.hasText && flow.host.voiceIds.length > 0
-                    }
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        enabled: flow.manual || voice.checked
-                        model: flow.host.voiceLabels
-                        currentIndex: flow.jobs.voiceIndex
-                        onActivated: flow.jobs.voiceIndex = currentIndex
-                        displayText: count ? currentText : "Chưa có giọng"
-                    }
-                }
-
-                RowLayout {
-                    visible: flow.manual || voice.checked
-                    spacing: 8
-                    Label { text: "Căn lời thoại"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        model: flow.jobs.syncModes
-                        currentIndex: flow.jobs.syncIndex
-                        onActivated: flow.jobs.syncIndex = currentIndex
-                    }
-                }
-
-                // Step 4: Render MP4
-                Step {
-                    taskKey: "export"
-                    RunButton { text: "4 · Xuất video MP4"; task: "export" }
-                    StudioCheckBox { id: render; visible: !flow.manual; text: "4 · Xuất MP4" }
-                    Label { text: flow.jobs.pixels; visible: !!text; font.family: "Consolas"; font.pixelSize: 12; color: "#a8caff" }
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        model: flow.jobs.enhancementNames
-                        currentIndex: flow.jobs.enhancementIndex
-                        onActivated: flow.jobs.enhancementIndex = currentIndex
-                    }
-                    StudioComboBox {
-                        Layout.fillWidth: true
-                        model: flow.jobs.resolutions
-                        currentIndex: flow.jobs.resolutionIndex
-                        onActivated: flow.jobs.resolutionIndex = currentIndex
-                    }
-                }
-
-                ExportFolder { visible: flow.manual || render.checked; jobs: flow.jobs; enabled: !flow.active && !flow.jobs.running }
-
-                RowLayout {
-                    visible: flow.manual ? !!flow.host.workspace.voicePath : render.checked && (voice.checked || flow.reuseVoice)
-                    spacing: 8
-                    StudioCheckBox { visible: flow.manual; text: "Dùng giọng đã tạo"; checked: flow.reuseVoice; onClicked: flow.reuseVoice = checked }
-                    Label { text: "Âm gốc"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    StudioSlider { id: originalLevel; Layout.fillWidth: true; value: 0.2; stepSize: 0.05 }
-                    Label { text: Math.round(originalLevel.value * 100) + "%"; Layout.preferredWidth: 38; color: Theme.muted; font.pixelSize: 12 }
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    color: Theme.muted
-                    font.pixelSize: 12
-                    text: "Phụ đề và âm thanh lưu tại output/Studio. " +
-                        (!flow.manual && render.checked && !voice.checked ? (flow.reuseVoice && !translate.checked ? "Dùng lại giọng vừa tạo." : "Xuất kèm âm thanh gốc.") : "")
-                }
-                Item { Layout.fillHeight: true }
-            }
-
-            // Right Column: API Credentials, Style & Live Log
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: 360
-                spacing: 8
-
-                Label {
-                    Layout.fillWidth: true
-                    visible: flow.manual
-                    wrapMode: Text.Wrap
-                    color: "#9ec3ff"
-                    font.pixelSize: 12
-                    text: "Bấm nút xanh ở từng bước để chạy kiểm tra riêng lẻ. Tệp WAV chỉ chứa giọng đọc."
-                }
-
-                SectionCard {
-                    visible: ((flow.manual || translate.checked) && flow.jobs.testable && !flow.active) || (flow.manual || translate.checked)
-                    title: "Cấu hình AI & Văn phong dịch"
-
-                    ApiFields {
-                        jobs: flow.jobs
-                        visible: (flow.manual || translate.checked) && flow.jobs.testable && !flow.active
-                    }
-                    TranslationStyle {
-                        jobs: flow.jobs
-                        visible: flow.manual || translate.checked
-                        enabled: !flow.active
-                        compact: true
-                    }
-                }
-
-                Label {
-                    visible: flow.manual && !!flow.lastResult && !flow.jobs.testable
-                    Layout.fillWidth: true
-                    text: flow.lastResult
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                    color: Theme.success
-                    font.pixelSize: 12
-                }
-
-                LogBox { jobs: flow.jobs; Layout.fillWidth: true; Layout.fillHeight: true }
             }
         }
 
@@ -511,6 +527,7 @@ StudioDialog {
             StudioButton { visible: flow.active; flat: true; text: "Nhật ký lớn"; onClicked: flow.host.openLog() }
             StudioButton { visible: flow.active; text: "Thu nhỏ"; onClicked: flow.host.minimizeJob(flow) }
             StudioButton {
+                objectName: "closePipeline"
                 enabled: !flow.jobs.checking
                 danger: flow.active
                 text: flow.active ? "Hủy xử lý" : (flow.manual && flow.lastResult ? "Về chỉnh sửa" : "Đóng")

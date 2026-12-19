@@ -79,7 +79,12 @@ def check():
             options = dict(provider="deepseek",model="deepseek-flash",key="dummy")
             with patch("openai.OpenAI") as sdk:
                 send = sdk.return_value.__enter__.return_value.chat.completions.create
-                send.return_value.choices = [object()]
+                reply = Mock()
+                send.return_value.choices = [reply]
+                reply.message.content = "  "
+                assert "trống" in worker.check_api(options)["error"]
+                assert send.call_args.kwargs["extra_body"]["thinking"]["type"] == "disabled"
+                reply.message.content = "OK"
                 assert "message" in worker.run({"task":"check_api","options":options},root)
                 assert send.call_args.kwargs["messages"] == [dict(role="user",content="Reply with OK.")]
                 assert sdk.call_args.kwargs["base_url"] == worker.API_PRESETS[provider]
