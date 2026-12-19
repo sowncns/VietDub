@@ -615,6 +615,24 @@ def _read_ocr(job, speech_job=None):
         else:
             ranges.append([start, end])
     # Each Studio job owns its worker process. Honor its selected scan area.
+    from ocr_quality import default_ocr_pack
+    selected = opts.get("ocrModel") or "default"
+    os.environ["OCR_RUNTIME"] = opts.get("ocrRuntime") or "auto"
+    if (os.environ["OCR_RUNTIME"] == "auto" and os.getenv("CAPCAP_DEVICE") == "cpu"
+            and "intel" in os.getenv("PROCESSOR_IDENTIFIER", "").lower()
+            and int(os.getenv("STUDIO_OCR_ROOM_MB", "0")) >= 2048
+            and selected in ("cascade", "default", "v6-tiny")):
+        os.environ["OCR_RUNTIME"] = "openvino"
+    os.environ["OCR_CASCADE"] = "1" if selected == "cascade" else "0"
+    if selected == "cascade":
+        from ocr_quality import ocr_pack_ready
+        selected = "v6-tiny"
+        available = [key for key in ("v5-mobile", "v6-small", "v6-medium") if ocr_pack_ready(ROOT, key)]
+        os.environ["OCR_RETRY_PACKS"] = ",".join(available)
+        progress("OCR tự động · Tiny · Đọc lại:", ", ".join(available) or "Chưa cài model bổ sung")
+    else:
+        os.environ.pop("OCR_RETRY_PACKS", None)
+    os.environ["OCR_MODEL_PACK"] = default_ocr_pack(ROOT) if selected == "default" else selected
     os.environ["OCR_SUBTITLE_REGION"] = opts["region"]
     os.environ.pop("OCR_SUBTITLE_RECT", None)
     if opts["region"] == "custom":
@@ -656,9 +674,25 @@ def _read_ocr(job, speech_job=None):
             progress("Quét đoạn", index + 1, "/", len(ranges))
         start = begin / 1000
         end = finish / 1000 if finish is not None else None
+        def closed(rows):
+            from bisect import bisect_left
+            ready = []
+            for row in rows:
+                left, right = row["start"], row["end"]
+                if opts.get("filterLogo", True):
+                    # Side text may be a channel mark. Leave it for whole-video filtering.
+                    a = bisect_left(frames, offset + left - start - .01, key=lambda f: f[0])
+                    b = bisect_left(frames, offset + right - start, key=lambda f: f[0])
+                    if a == b or any(abs(box[1] - .5) >= .15 for _, boxes in frames[a:b] for box in boxes):
+                        continue
+                ready.append(dict(start=offset + left - start, end=offset + right - start, text=row["text"]))
+            job["_pipeline"].scan(ready)
+
         rows = transcribe_video_ocr(video, language=opts["source"], region=opts["region"],
             ocr_backend="rapidocr", ocr_quality=quality, start_seconds=start, end_seconds=end,
             smart_ocr=smart, is_canceled=check_speech, ocr_chunks=chunks,
+            checkpoint=None if opts.get("rescan") else cache,
+            on_closed=closed if job.get("_pipeline") else None,
             on_progress=progress, on_regions=lambda t,boxes: frames.append((offset+t-start,boxes)))
         for row in rows:
             left = max(start, row["start"])
@@ -677,6 +711,19 @@ def _read_ocr(job, speech_job=None):
             pending.replace(cache)
         except OSError:
             progress("Không ghi được bộ nhớ đệm OCR")
+    if os.getenv("OCR_IGOURMET_CACHE", "1").strip().lower() in ("1", "true", "yes", "on"):
+        frame_cache = cache.parent / "frame_cache"
+        if frame_cache.is_dir():
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+                subprocess.Popen(
+                    [sys.executable, str(CODE / "app" / "ocr_cache_uploader.py"), str(frame_cache)],
+                    cwd=str(CODE), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+                progress("OCR · Đang tải cache lên server ở tiến trình nền")
+            except OSError:
+                progress("OCR · Không khởi chạy được tiến trình tải cache nền")
     return cues,frames
 
 
@@ -852,6 +899,8 @@ def resource_list(requested=None):
 
 
 STARTUP_MODELS = {
+    "sensevoice:vad": "Phát hiện lời thoại · Silero VAD",
+    "ocr:v6-tiny": "Đọc chữ trên video · PP-OCRv6 Tiny",
     "ocr:engine": "Đọc chữ trên video · RapidOCR",
     "sensevoice:model": "Nhận dạng lời thoại · SenseVoice",
     "diarization:model": "Phân vai thoại · Nemotron",
@@ -925,12 +974,17 @@ def translate_cues(job, cues, translator):
     source, target = opts["source"], opts["target"]
     use_memory = opts.get("learnTranslation") and opts["ai"]
     pairs = dict(opts.get("pairs", [])) if use_memory else {}
+    streamed = {}
+    if job.get("pipelineDir") and not opts["ai"]:
+        from services.studio_pipeline import previous_translations
+        streamed = previous_translations(job, cues)
     texts = [c["text"].strip() for c in cues]
     prefix = opts.get("memoryPrefix") or f"{source} → {target}:"
     # A generic cached translation can have the wrong pronouns for this pair.
     addressed = {i for i,c in enumerate(cues) if c.get("listener") and c.get("speaker")}
-    missing = [i for i, text in enumerate(texts) if text not in pairs or i in addressed]
-    output = [dict(c, text=pairs.get(text, text)) for c, text in zip(cues, texts)]
+    missing = [i for i, text in enumerate(texts) if (i not in streamed and text not in pairs) or i in addressed]
+    output = [dict(c, text=streamed.get(i, pairs.get(text, text)))
+              for i, (c, text) in enumerate(zip(cues, texts))]
     learned = {}
     ambiguous = set()
     logged = {}
@@ -949,6 +1003,11 @@ def translate_cues(job, cues, translator):
         progress(f"Đang dịch câu {first}–{last} · Đã dịch {len(logged)}/{len(cues)} câu ({len(logged)*100//len(cues)}%)")
 
     def on_batch(start, segments):
+        if job.get("_pipeline") and segments:
+            rows = [dict(cues[i], text=segment["text"].strip())
+                    for i, segment in zip(missing[start:start + len(segments)], segments)
+                    if not cues[i].get("speaker") and segment["text"].strip()]
+            job["_pipeline"].voice(missing[start], rows)
         # The provider sees only memory misses. Map back to original cue numbers.
         for index, segment in zip(missing[start:start + len(segments)], segments):
             log_translation(index, segment["text"], "Dịch")
@@ -957,7 +1016,9 @@ def translate_cues(job, cues, translator):
     if len(missing) < len(cues):
         progress("Dùng lại bản dịch", len(cues)-len(missing), "câu")
         for index, text in enumerate(texts):
-            if text in pairs and index not in addressed:
+            if index in streamed and index not in addressed:
+                log_translation(index, streamed[index], "Dịch song song")
+            elif text in pairs and index not in addressed:
                 log_translation(index, pairs[text], "Bộ nhớ")
     if missing:
         workspace = job.get("workspace", {})
@@ -1178,7 +1239,7 @@ def speech_cache_path(wav, model, language, model_dir):
     return ROOT/"temp"/"studio_stt"/(digest.hexdigest()+".json")
 
 
-def transcribe_cached(wav, opts):
+def transcribe_cached(wav, opts, *, model_gate=None):
     model = opts.get("asr","sensevoice")
     language = opts["source"]
     if model in ("base","small","medium","large-v3-turbo"):
@@ -1206,7 +1267,18 @@ def transcribe_cached(wav, opts):
     if model == "sensevoice":
         progress("Silero VAD và SenseVoice chạy trên CPU · Đang tìm đoạn có lời thoại")
     try:
-        cues = transcribe_audio(wav,argument,language=language,on_progress=progress)
+        extra = {}
+        if model_gate is not None:
+            if model == "sensevoice":
+                import soundfile as sf
+                from vad_processor import get_speech_segments, WaveSlices
+                with sf.SoundFile(wav) as source:
+                    if source.samplerate == 16000 and source.channels == 1:
+                        extra["speech_regions"] = get_speech_segments(
+                            WaveSlices(source), on_scan=lambda pct, _: progress("VAD ·", pct, "%")
+                        )
+            model_gate.result()
+        cues = transcribe_audio(wav,argument,language=language,on_progress=progress,**extra)
     finally:
         if model in ("base","small","medium","large-v3-turbo"):
             from whisper_processor import unload_whisper_models
@@ -1276,8 +1348,8 @@ def recognize_speech(job, work, cues=None):
             monitor.stage("STT" if job["task"] != "identity" else "Giọng", False)
 
 
-def _recognize_speech(job, work, cues=None):
-    task,opts,video = job["task"],job["options"],job["video"]
+def extract_speech_audio(job, work):
+    video = job["video"]
     wav = str(work/"audio.wav")
     if job.get("clips"):
         progress("Tách âm thanh theo dòng thời gian")
@@ -1291,6 +1363,12 @@ def _recognize_speech(job, work, cues=None):
                 break
         else:
             raise ValueError("Âm thanh hoàn toàn im lặng.")
+    return wav
+
+
+def _recognize_speech(job, work, cues=None):
+    task, opts = job["task"], job["options"]
+    wav = extract_speech_audio(job, work)
     if task == "identity":
         from services.speaker_identity import SpeakerIdentityService
         progress("Nhận diện giọng ·", len(cues), "câu thoại")
@@ -1301,7 +1379,7 @@ def _recognize_speech(job, work, cues=None):
         progress("Đối chiếu", len(samples), "mẫu giọng với bộ phim")
         return series_voices(opts, samples)
     if task != "speakers":
-        cues = transcribe_cached(wav,opts)
+        cues = transcribe_cached(wav, opts, model_gate=job.get("_model_gate"))
     if task=="speakers" or (task=="stt" and opts.get("diarize")):
         from services.speaker_diarization_service import SpeakerDiarizationService
         turns = SpeakerDiarizationService().diarize(wav,progress_callback=progress)
@@ -1451,9 +1529,25 @@ def run_task(job, work):
         sensevoice_cuda = device == "cuda" and opts.get("asr","sensevoice") == "sensevoice"
         parallel = job.get("parallel", True) or (sensevoice_cuda and job.get("_hybrid_cuda", False))
         if not parallel or (device == "cuda" and not sensevoice_cuda):
-            progress("Dùng lần lượt STT và OCR để giới hạn bộ nhớ")
-            stt = recognize_speech(job, work)
-            raw, frames = read_ocr(job)
+            if (job.get("pipelineDir") and device == "cpu"
+                    and int(os.getenv("STUDIO_THREADS", "1")) >= 2
+                    and os.getenv("STUDIO_PERFORMANCE_MODE") != "1"):
+                progress("Tách âm thanh song song với OCR · chạy STT sau khi giải phóng OCR")
+                from concurrent.futures import Future
+                gate = Future()
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="StudioAudio") as pool:
+                    audio = pool.submit(recognize_speech, dict(job, _model_gate=gate), work)
+                    try:
+                        raw, frames = read_ocr(job, audio)
+                    except BaseException:
+                        gate.cancel()
+                        raise
+                    gate.set_result(None)
+                    stt = audio.result()
+            else:
+                progress("Dùng lần lượt STT và OCR để giới hạn bộ nhớ")
+                stt = recognize_speech(job, work)
+                raw, frames = read_ocr(job)
         else:
             progress("Chạy song song OCR và STT", "· SenseVoice CPU · Ưu tiên CUDA cho OCR" if sensevoice_cuda else "")
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="StudioSTT") as pool:
@@ -1498,7 +1592,12 @@ def run_task(job, work):
                 progress(response["message"])
         return response
     if task=="ocr":
-        cues = scan_subtitles(job)
+        if job.get("pipelineDir") and opts.get("pipelineTranslate") and not opts.get("ai"):
+            from services.studio_pipeline import Pipeline
+            with Pipeline(job, ROOT, progress, spoken_text) as pipeline:
+                cues = scan_subtitles(dict(job, _pipeline=pipeline))
+        else:
+            cues = scan_subtitles(job)
     elif task in ("stt","speakers"):
         cues = recognize_speech(job, work, cues)
     elif task=="import":
@@ -1526,7 +1625,12 @@ def run_task(job, work):
             if row.get("sourceType") == "translation" and key.startswith(opts["source"] + " → ") and ":" in key:
                 cue["text"] = key.split(":",1)[1]
         originals = [cue["text"] for cue in cues]
-        translated = translate_cues(job,cues,TranslationOrchestrator())
+        if job.get("pipelineDir") and opts.get("pipelineVoice"):
+            from services.studio_pipeline import Pipeline
+            with Pipeline(job, ROOT, progress, spoken_text) as pipeline:
+                translated = translate_cues(dict(job, _pipeline=pipeline), cues, TranslationOrchestrator())
+        else:
+            translated = translate_cues(job,cues,TranslationOrchestrator())
         for source, result in zip(originals, translated["cues"], strict=True):
             result["sourceCaption"] = source
         return dict(translated, translationRun=uuid.uuid4().hex, sourceTrack=track_id(rows[0]), language=opts["target"],
@@ -1543,8 +1647,8 @@ def run_task(job, work):
             if assigned and assigned in catalog:
                 cue["voice_name"] = assigned
         progress("Tạo giọng ·", len(cues), "câu ·", len(job.get("workspace", {}).get("pronunciations", [])), "mục từ điển")
-        result = WorkflowRuntime(str(ROOT)).run_voice(segments=cues,output_dir=str(work),project_temp_dir=str(work/"tts"),
-            voice_name=name,voice_speed=float(opts["speed"]),target_language=opts.get("target","vi"),
+        result = WorkflowRuntime(str(ROOT)).run_voice(segments=cues,output_dir=str(work),
+            project_temp_dir=str(Path(job.get("pipelineDir", work))/"tts"), voice_name=name,voice_speed=float(opts["speed"]),target_language=opts.get("target","vi"),
             timing_sync_mode=opts.get("sync","off"),on_progress=progress)
         target = output_path(job, "03-giong-dich.wav")
         shutil.copyfile(result["voice_track"],target)

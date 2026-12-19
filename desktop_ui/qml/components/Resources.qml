@@ -4,27 +4,18 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import CapCap
 
-Dialog {
+StudioDialog {
     id: downloadDialog
     objectName: "resourcesDialog"
     required property var host
     anchors.centerIn: parent
     width: Math.min(920, host.width - 70)
     height: Math.min(680, host.height - 60)
-    title: "Tài nguyên và model"
+    title: ""
     modal: true
     focus: true
     closePolicy: Popup.NoAutoClose
 
-    Settings {
-        id: perf
-        category: "Performance"
-        property int mode: 0
-        property int ram: 4
-        property int vram: 4
-        property int threads: 4
-        property int cache: 1024
-    }
     property var items: []
     property string deviceMode: ""
     property string gpuReason: ""
@@ -46,11 +37,11 @@ Dialog {
 
     readonly property var groupDefs: [
         {key: "cpu", title: "Tài nguyên CPU", subtitle: "Nhận dạng giọng nói và OCR chạy trên CPU"},
-        {key: "gpu", title: "Tài nguyên GPU", subtitle: "Whisper bản lớn và gói tăng tốc GPU"},
-        {key: "speaker", title: "Phát hiện người nói", subtitle: "Phân vai và nhận diện giọng nói"},
+        {key: "gpu", title: "Tài nguyên GPU", subtitle: "Whisper bản lớn và gói tăng tốc CUDA GPU"},
+        {key: "speaker", title: "Phát hiện người nói", subtitle: "Phân vai thoại và nhận diện giọng xuyên tập"},
         {key: "voice", title: "Giọng đọc và TTS", subtitle: "Giọng Piper, VieNeu và các model giọng đọc khác"},
-        {key: "omnivoice", title: "OmniVoice", subtitle: "Model và runtime OmniVoice"},
-        {key: "upscale", title: "Tăng nét", subtitle: "Real-ESRGAN · tải khi cần xuất AI"},
+        {key: "omnivoice", title: "OmniVoice", subtitle: "Model và runtime nhân bản giọng OmniVoice"},
+        {key: "upscale", title: "Tăng nét", subtitle: "Real-ESRGAN · tải khi cần xuất video tăng nét AI"},
         {key: "other", title: "Khác", subtitle: ""}
     ]
 
@@ -127,17 +118,9 @@ Dialog {
         host.store.run("download_resource", {ids: ids}, "")
     }
 
-    function download(item) {
-        startDownloads([item.id])
-    }
-
-    function downloadAll() {
-        startDownloads(missingIds)
-    }
-
-    function downloadGroup(rows) {
-        startDownloads(groupMissingIds(rows))
-    }
+    function download(item) { startDownloads([item.id]) }
+    function downloadAll() { startDownloads(missingIds) }
+    function downloadGroup(rows) { startDownloads(groupMissingIds(rows)) }
 
     function cancel() {
         if (!running) return
@@ -243,43 +226,43 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
-        RowLayout {
-            Label { text: "Hiệu năng"; font.bold: true }
-            ComboBox {
-                objectName: "performanceMode"
-                model: ["Tự động", "Tiết kiệm RAM", "Cân bằng", "Hiệu năng cao", "Tùy chỉnh"]
-                Layout.preferredWidth: 180
-                currentIndex: perf.mode
-                onActivated: { perf.mode = currentIndex; perf.sync() }
-            }
-            Item { Layout.fillWidth: true }
-            Label { text: "Cache OCR/STT (MiB)" }
-            SpinBox { from: 64; to: 32768; stepSize: 64; value: perf.cache; editable: true
-                onValueModified: { perf.cache = value; perf.sync() } }
-        }
-        RowLayout {
-            visible: perf.mode === 4
-            Label { text: "Mục tiêu RAM (GiB)" }
-            SpinBox { from: 1; to: 256; value: perf.ram; onValueModified: { perf.ram = value; perf.sync() } }
-            Label { text: "VRAM (GiB)" }
-            SpinBox { from: 1; to: 128; value: perf.vram; onValueModified: { perf.vram = value; perf.sync() } }
-            Label { text: "Luồng AI" }
-            SpinBox { from: 1; to: 32; value: perf.threads; onValueModified: { perf.threads = value; perf.sync() } }
-        }
-        spacing: 10
+        spacing: 12
+
+        // Clean Header at the VERY TOP
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            Label { text: "Tài nguyên và model"; font.pixelSize: 18; font.bold: true }
+            ColumnLayout {
+                spacing: 2
+                Label { text: "Tài nguyên & Mô hình AI"; font.pixelSize: 19; font.bold: true; color: Theme.text }
+                Label {
+                    text: downloadDialog.loading ? "Đang kiểm tra trạng thái model…"
+                        : (downloadDialog.deviceMode ? ("Đang chạy chế độ " + downloadDialog.deviceMode + "  ·  " + (downloadDialog.gpuReason || "CUDA sẵn sàng")) : "Quản lý các gói mô hình cục bộ trên máy")
+                    color: Theme.muted
+                    font.pixelSize: 12
+                }
+            }
             Item { Layout.fillWidth: true }
-            Button {
+            Repeater {
+                model: ["CPU", "GPU"]
+                delegate: StudioButton {
+                    required property string modelData
+                    objectName: "mode" + modelData
+                    text: modelData
+                    checked: downloadDialog.deviceMode === modelData
+                    enabled: !!downloadDialog.deviceMode && !downloadDialog.loading && !downloadDialog.running
+                             && (modelData === "CPU" || !downloadDialog.gpuReason)
+                    onClicked: if (!checked) downloadDialog.refresh(modelData === "CPU" ? "cpu" : "cuda")
+                }
+            }
+            StudioButton {
                 text: "Làm mới"
                 enabled: !downloadDialog.running && !downloadDialog.loading
                 onClicked: downloadDialog.refresh()
             }
-            Button {
+            StudioButton {
                 objectName: "downloadAllResources"
-                text: downloadDialog.missingCount > 0 ? "Tải tất cả (" + downloadDialog.missingCount + ")" : "Tải tất cả"
+                text: downloadDialog.missingCount > 0 ? "Tải tất cả (" + downloadDialog.missingCount + ")" : "Đã đủ model"
                 highlighted: true
                 enabled: !downloadDialog.running && !downloadDialog.loading && downloadDialog.missingCount > 0
                 ToolTip.visible: hovered
@@ -288,46 +271,26 @@ Dialog {
                     : "Tất cả model đã có trên máy"
                 onClicked: downloadDialog.downloadAll()
             }
-            Button {
+            StudioButton {
                 text: "Đóng"
                 enabled: !downloadDialog.running && !downloadDialog.pendingDevice
                 onClicked: downloadDialog.close()
             }
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Label { text: "Chế độ xử lý"; font.bold: true }
-            Repeater {
-                model: ["CPU", "GPU"]
-                delegate: Button {
-                    required property string modelData
-                    objectName: "mode" + modelData
-                    text: modelData
-                    checked: downloadDialog.deviceMode === modelData
-                    highlighted: checked
-                    enabled: !!downloadDialog.deviceMode && !downloadDialog.loading && !downloadDialog.running
-                             && (modelData === "CPU" || !downloadDialog.gpuReason)
-                    onClicked: if (!checked) downloadDialog.refresh(modelData === "CPU" ? "cpu" : "cuda")
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: Theme.muted
-                text: downloadDialog.loading ? "Đang kiểm tra…"
-                    : downloadDialog.gpuReason || "CUDA sẵn sàng. Chế độ áp dụng cho tác vụ tiếp theo."
-            }
-            Button { flat: true; text: "Nhật ký"; onClicked: downloadDialog.host.openLog() }
-        }
+
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.borderSubtle }
+
+        // Category Filter Pills
         Flow {
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 6
             Repeater {
                 model: [{key: "", title: "Tất cả"}].concat(downloadDialog.groups)
-                delegate: Button {
+                delegate: StudioButton {
                     required property var modelData
+                    implicitHeight: 30
                     text: modelData.title.replace("Tài nguyên ", "")
-                    highlighted: downloadDialog.selectedGroup === modelData.key
+                    checked: downloadDialog.selectedGroup === modelData.key
                     onClicked: {
                         const key = modelData.key
                         if (key && !downloadDialog.isGroupExpanded(key)) downloadDialog.toggleGroup(key)
@@ -337,20 +300,26 @@ Dialog {
                 }
             }
         }
+
+        // Model Groups & Cards List
         ScrollView {
             id: resourceScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             contentWidth: availableWidth
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
             ColumnLayout {
-                width: parent.width
-                spacing: 8
+                width: parent.width - (resourceScroll.ScrollBar.vertical.visible ? 12 : 2)
+                spacing: 10
+
                 Label {
                     visible: downloadDialog.loading
                     text: "Đang kiểm tra tài nguyên…"
                     color: Theme.muted
                 }
+
                 Repeater {
                     model: downloadDialog.visibleGroups
                     delegate: ColumnLayout {
@@ -358,40 +327,45 @@ Dialog {
                         required property var modelData
                         Layout.fillWidth: true
                         spacing: 6
+
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
-                            Button {
+                            spacing: 8
+                            StudioButton {
                                 flat: true
                                 font.bold: true
-                                text: (downloadDialog.isGroupExpanded(groupBox.modelData.key) ? "▼ " : "▶ ") + groupBox.modelData.title
+                                text: (downloadDialog.isGroupExpanded(groupBox.modelData.key) ? "▾  " : "▸  ") + groupBox.modelData.title
                                 onClicked: downloadDialog.toggleGroup(groupBox.modelData.key)
                             }
                             Label {
-                                text: downloadDialog.groupInstalledCount(groupBox.modelData.items) + "/" + groupBox.modelData.items.length + " đã có"
+                                text: downloadDialog.groupInstalledCount(groupBox.modelData.items) + "/" + groupBox.modelData.items.length + " đã cài"
                                 color: Theme.muted
-                                font.pixelSize: 11
+                                font.pixelSize: 12
                             }
                             Item { Layout.fillWidth: true }
-                            Button {
+                            StudioButton {
                                 readonly property var groupMissing: downloadDialog.groupMissingIds(groupBox.modelData.items)
                                 visible: groupMissing.length > 0
+                                implicitHeight: 28
                                 text: "Tải nhóm (" + groupMissing.length + ")"
                                 enabled: !downloadDialog.running && !downloadDialog.loading
                                 onClicked: downloadDialog.downloadGroup(groupBox.modelData.items)
                             }
                         }
+
                         Label {
                             Layout.fillWidth: true
                             visible: downloadDialog.isGroupExpanded(groupBox.modelData.key) && !!groupBox.modelData.subtitle
                             text: groupBox.modelData.subtitle || ""
                             color: Theme.muted
-                            font.pixelSize: 11
+                            font.pixelSize: 12
                         }
+
                         ColumnLayout {
                             Layout.fillWidth: true
                             visible: downloadDialog.isGroupExpanded(groupBox.modelData.key)
                             spacing: 6
+
                             Repeater {
                                 model: groupBox.modelData.items
                                 delegate: Rectangle {
@@ -400,17 +374,20 @@ Dialog {
                                     readonly property var progressInfo: downloadDialog.progressMap[modelData.id] || null
                                     Layout.fillWidth: true
                                     implicitHeight: rowContent.implicitHeight + 20
-                                    color: Theme.panelRaised
-                                    radius: 8
+                                    color: Theme.cardBg
+                                    radius: 9
+                                    border.width: 1
                                     border.color: resourceCard.progressInfo && resourceCard.progressInfo.state === "done"
                                         ? Theme.success
                                         : resourceCard.progressInfo && resourceCard.progressInfo.state === "error"
-                                            ? "#ff6b6b" : Theme.border
+                                            ? Theme.danger : Theme.borderSubtle
+
                                     ColumnLayout {
                                         id: rowContent
                                         anchors.fill: parent
                                         anchors.margins: 10
                                         spacing: 4
+
                                         RowLayout {
                                             Layout.fillWidth: true
                                             spacing: 8
@@ -418,6 +395,7 @@ Dialog {
                                                 Layout.fillWidth: true
                                                 text: resourceCard.modelData.name || resourceCard.modelData.id
                                                 font.bold: true
+                                                color: Theme.text
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
                                             }
@@ -425,38 +403,42 @@ Dialog {
                                                 implicitWidth: statusBadge.implicitWidth + 14
                                                 implicitHeight: 22
                                                 radius: 11
-                                                color: resourceCard.modelData.status === "installed" ? "#1b3b2c"
-                                                    : !resourceCard.modelData.available ? "#33363f" : "#3b1a1a"
-                                                border.color: resourceCard.modelData.status === "installed" ? "#3ddc97"
-                                                    : !resourceCard.modelData.available ? "#6b7280" : "#ff6b6b"
+                                                color: resourceCard.modelData.status === "installed" ? Theme.successSoft
+                                                    : !resourceCard.modelData.available ? Theme.panelRaised : Theme.warningSoft
+                                                border.color: resourceCard.modelData.status === "installed" ? Theme.success
+                                                    : !resourceCard.modelData.available ? Theme.border : Theme.warning
                                                 Label {
                                                     id: statusBadge
                                                     anchors.centerIn: parent
                                                     font.pixelSize: 11
                                                     font.bold: true
-                                                    color: resourceCard.modelData.status === "installed" ? "#3ddc97"
-                                                        : !resourceCard.modelData.available ? "#aab2c0" : "#ff8c8c"
+                                                    color: resourceCard.modelData.status === "installed" ? Theme.success
+                                                        : !resourceCard.modelData.available ? Theme.muted : Theme.warning
                                                     text: resourceCard.modelData.status === "installed"
                                                         ? (resourceCard.modelData.statusLabel || "Đã có")
                                                         : !resourceCard.modelData.available ? "Không hỗ trợ"
-                                                        : (resourceCard.modelData.statusLabel || "Thiếu")
+                                                        : (resourceCard.modelData.statusLabel || "Chưa tải")
                                                 }
                                             }
-                                            Button {
-                                                text: resourceCard.modelData.installed ? "Tải lại" : "Tải"
+                                            StudioButton {
+                                                implicitHeight: 28
+                                                highlighted: !resourceCard.modelData.installed && !!resourceCard.modelData.available
+                                                text: resourceCard.modelData.installed ? "Tải lại" : "Tải về"
                                                 enabled: !downloadDialog.running && !downloadDialog.loading
                                                     && !!resourceCard.modelData.downloadable && !!resourceCard.modelData.available
                                                 onClicked: downloadDialog.download(resourceCard.modelData)
                                             }
                                         }
+
                                         Label {
                                             Layout.fillWidth: true
                                             visible: !!resourceCard.modelData.description
                                             text: resourceCard.modelData.description || ""
-                                            color: Theme.muted
+                                            color: Theme.textSecondary
                                             font.pixelSize: 12
                                             wrapMode: Text.Wrap
                                         }
+
                                         Label {
                                             Layout.fillWidth: true
                                             text: (resourceCard.modelData.available === false
@@ -467,17 +449,18 @@ Dialog {
                                             elide: Text.ElideMiddle
                                             textFormat: Text.PlainText
                                         }
+
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             visible: resourceCard.progressInfo !== null
-                                            spacing: 2
+                                            spacing: 3
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 Label {
                                                     Layout.fillWidth: true
                                                     text: downloadDialog.progressLabel(resourceCard.progressInfo)
                                                     color: resourceCard.progressInfo && resourceCard.progressInfo.state === "error"
-                                                        ? "#ff9999"
+                                                        ? Theme.danger
                                                         : resourceCard.progressInfo && resourceCard.progressInfo.state === "done"
                                                             ? Theme.success : Theme.muted
                                                     font.pixelSize: 11
@@ -489,12 +472,13 @@ Dialog {
                                                         && resourceCard.progressInfo.percent >= 0
                                                         && resourceCard.progressInfo.state !== "queued"
                                                     text: (resourceCard.progressInfo ? resourceCard.progressInfo.percent : 0) + "%"
-                                                    color: Theme.muted
+                                                    color: Theme.textSecondary
                                                     font.pixelSize: 11
                                                 }
                                             }
                                             ProgressBar {
                                                 Layout.fillWidth: true
+                                                Layout.preferredHeight: 6
                                                 from: 0
                                                 to: 100
                                                 value: resourceCard.progressInfo
@@ -502,6 +486,15 @@ Dialog {
                                                 indeterminate: !!resourceCard.progressInfo
                                                     && resourceCard.progressInfo.state === "running"
                                                     && (resourceCard.progressInfo.percent || -1) < 0
+                                                background: Rectangle { radius: 3; color: Theme.border }
+                                                contentItem: Item {
+                                                    Rectangle {
+                                                        width: parent.parent.indeterminate ? parent.width * 0.35 : parent.parent.visualPosition * parent.width
+                                                        height: parent.height
+                                                        radius: 3
+                                                        color: Theme.accent
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -510,6 +503,7 @@ Dialog {
                         }
                     }
                 }
+
                 Label {
                     visible: !downloadDialog.loading && downloadDialog.items.length === 0
                     Layout.fillWidth: true
@@ -518,12 +512,14 @@ Dialog {
                 }
             }
         }
+
+        // Active Download Progress Footer Banner
         Rectangle {
             visible: downloadDialog.running || !!downloadDialog.statusText
             Layout.fillWidth: true
             implicitHeight: progressCol.implicitHeight + 16
-            color: Theme.panelRaised
-            radius: 6
+            color: Theme.surface
+            radius: 8
             border.color: Theme.border
             ColumnLayout {
                 id: progressCol
@@ -539,42 +535,65 @@ Dialog {
                 }
                 ProgressBar {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: 7
                     visible: downloadDialog.running
                     indeterminate: downloadDialog.percent < 0
                     from: 0
                     to: 100
                     value: Math.max(0, downloadDialog.percent)
+                    background: Rectangle { radius: 4; color: Theme.border }
+                    contentItem: Item {
+                        Rectangle {
+                            width: parent.parent.indeterminate ? parent.width * 0.35 : parent.parent.visualPosition * parent.width
+                            height: parent.height
+                            radius: 4
+                            color: Theme.accent
+                        }
+                    }
                 }
             }
         }
+
         Label {
             visible: !!downloadDialog.errorText
             Layout.fillWidth: true
             text: downloadDialog.errorText
-            color: "#ff9999"
+            color: Theme.danger
             wrapMode: Text.Wrap
-            maximumLineCount: 4
+            maximumLineCount: 3
             elide: Text.ElideRight
         }
+
+        // Bottom Summary & Link to System Settings
         RowLayout {
             Layout.fillWidth: true
+            spacing: 8
             Label {
                 Layout.fillWidth: true
                 text: downloadDialog.items.length
-                    ? downloadDialog.missingCount + " model còn thiếu · "
-                        + downloadDialog.groupInstalledCount(downloadDialog.items) + " đã có · "
-                        + downloadDialog.groups.length + " nhóm"
+                    ? downloadDialog.missingCount + " model chưa tải   ·   "
+                        + downloadDialog.groupInstalledCount(downloadDialog.items) + " đã cài đặt   ·   "
+                        + downloadDialog.groups.length + " danh mục"
                     : ""
                 color: Theme.muted
-                font.pixelSize: 11
+                font.pixelSize: 12
             }
-            Button {
-                objectName: "privacySettings"
-                text: "Quyền riêng tư · " + (downloadDialog.host.trainingConsent.sharingAllowed ? "Cho phép chia sẻ" : "Không chia sẻ")
-                onClicked: downloadDialog.host.trainingConsent.open()
+            StudioButton {
+                flat: true
+                text: "Nhật ký"
+                onClicked: downloadDialog.host.openLog()
             }
-            Button {
+            StudioButton {
+                text: "Cài đặt hiệu năng & Quyền riêng tư…"
+                enabled: !downloadDialog.running
+                onClicked: {
+                    downloadDialog.close()
+                    downloadDialog.host.openSettings()
+                }
+            }
+            StudioButton {
                 visible: downloadDialog.running
+                danger: true
                 text: "Hủy tải"
                 onClicked: downloadDialog.cancel()
             }

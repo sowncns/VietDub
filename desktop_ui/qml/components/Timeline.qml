@@ -181,7 +181,7 @@ Rectangle {
         modal: true
         focus: true
         closePolicy: waiting ? Popup.NoAutoClose : Popup.CloseOnEscape
-        background: Rectangle { radius: 8; color: Theme.panel; border.color: "#b599ff" }
+        background: Rectangle { radius: 10; color: Theme.panel; border.width: 1; border.color: Theme.accentBorder }
         function save() {
             const row = timeline.app.layers.get(rowIndex)
             if (waiting || !row || row.locked || !input.text.trim()) return
@@ -218,13 +218,12 @@ Rectangle {
         }
         contentItem: ColumnLayout {
             enabled: !editor.waiting
-            TextArea {
+            spacing: 8
+            StudioTextArea {
                 id: input
                 objectName: "timelineCaption"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 74
-                wrapMode: TextEdit.Wrap
-                selectByMouse: true
                 Keys.onPressed: event => {
                     if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
                         event.accepted = true
@@ -232,7 +231,7 @@ Rectangle {
                     }
                 }
             }
-            CheckBox {
+            StudioCheckBox {
                 id: redub
                 objectName: "redubCaption"
                 visible: !!timeline.app.workspace.voicePath && !!timeline.app.currentLayer?.shown &&
@@ -247,16 +246,17 @@ Rectangle {
                 text: editor.waiting ? "Đang tạo giọng cho câu vừa sửa…" : editor.failure
                 color: editor.waiting ? Theme.muted : Theme.warning
             }
-            CheckBox {
+            StudioCheckBox {
                 id: learn
                 objectName: "rememberCaption"
                 visible: editor.allowed
                 text: editor.translation ? "Ghi nhớ bản dịch đã sửa" : "Ghi nhớ cho OCR"
             }
             RowLayout {
-                Label { text: "Shift+Enter xuống dòng"; color: Theme.muted; Layout.fillWidth: true }
-                Button { text: "Hủy"; onClicked: editor.close() }
-                Button { text: "Lưu  ↵"; highlighted: true; enabled: !!input.text.trim(); onClicked: editor.save() }
+                spacing: 8
+                Label { text: "Shift+Enter xuống dòng"; color: Theme.muted; font.pixelSize: 12; Layout.fillWidth: true }
+                StudioButton { text: "Hủy"; onClicked: editor.close() }
+                StudioButton { text: "Lưu  ↵"; highlighted: true; enabled: !!input.text.trim(); onClicked: editor.save() }
             }
         }
     }
@@ -362,16 +362,31 @@ Rectangle {
     Shortcut { sequence: "Ctrl+Z"; enabled: timeline.canUndo; onActivated: timeline.undo(true) }
     Shortcut { sequence: "Ctrl+Y"; enabled: timeline.canRedo; onActivated: timeline.undo(false) }
     component Tool: Button {
+        id: toolBtn
         flat: true
+        hoverEnabled: true
         focusPolicy: Qt.NoFocus
-        implicitHeight: 28
-        implicitWidth: Math.max(30, contentItem.implicitWidth + 22)
+        implicitHeight: 26
+        implicitWidth: Math.max(28, toolLabel.implicitWidth + 20)
+        opacity: enabled ? 1.0 : 0.42
         background: Rectangle {
             radius: 6
-            color: parent.down || parent.checked ? Theme.accentSoft : parent.hovered ? Theme.border : Theme.panelRaised
-            opacity: parent.enabled ? 1 : 0.45
+            color: toolBtn.down || toolBtn.checked ? Theme.accentSoft : toolBtn.hovered ? Theme.panelHover : Theme.panelRaised
+            border.width: toolBtn.checked ? 1 : 0
+            border.color: Theme.accentBorder
+        }
+        contentItem: Label {
+            id: toolLabel
+            text: toolBtn.text
+            font.pixelSize: 12
+            font.weight: toolBtn.checked ? Font.DemiBold : Font.Normal
+            color: toolBtn.checked ? "#a8caff" : Theme.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
     }
+    Rectangle { width: parent.width; height: 1; color: Theme.borderSubtle }
+    Rectangle { y: 35; width: parent.width; height: 1; color: Theme.borderSubtle }
     RowLayout {
         width: parent.width; height: 36; spacing: 5
         Label {

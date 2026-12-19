@@ -1,5 +1,7 @@
 """Opt-in PostgreSQL transport for cropped video subtitles."""
 import os
+import hashlib
+import json
 import time
 import uuid
 from itertools import islice
@@ -13,6 +15,17 @@ def connect():
     import psycopg
     return psycopg.connect(os.environ["VIETDUB_PG_DSN"], autocommit=True,
                            connect_timeout=8, options="-c statement_timeout=15000")
+
+
+def cache_key(image: bytes, quality: str, language: str) -> str:
+    digest = hashlib.sha256()
+    digest.update(b"vietdub-ocr-cache-v1\0")
+    digest.update(str(quality).encode())
+    digest.update(b"\0")
+    digest.update(str(language).encode())
+    digest.update(b"\0")
+    digest.update(image)
+    return digest.hexdigest()
 
 
 def exchange(db, images, params, cancel):
@@ -64,7 +77,36 @@ def remote_frames(samples, quality, language, stats, cancel):
                     images.append(png.tobytes())
             if images:
                 started = time.monotonic()
-                data = exchange(db, images, dict(quality=quality, language=language), cancel)
+                params = dict(quality=quality, language=language)
+                keys = [cache_key(image, quality, language) for image in images]
+                cached = {}
+                if os.getenv("OCR_SERVER_CACHE", "1").strip().lower() not in ("0", "false", "no"):
+                    try:
+                        rows = db.execute(
+                            "SELECT key,result FROM vietdub_ocr_cache WHERE key = ANY(%s)",
+                            (keys,),
+                        ).fetchall()
+                        cached = {row[0]: row[1] for row in rows}
+                    except Exception:
+                        # Older VPS installations have no cache table yet.
+                        cached = {}
+                missing = [(index, image) for index, (key, image) in enumerate(zip(keys, images))
+                           if key not in cached]
+                generated = {}
+                if missing:
+                    generated_rows = exchange(db, [image for _, image in missing], params, cancel)
+                    generated = {index: row for (index, _), row in zip(missing, generated_rows)}
+                    if os.getenv("OCR_SERVER_CACHE", "1").strip().lower() not in ("0", "false", "no"):
+                        try:
+                            from psycopg.types.json import Jsonb
+                            db.executemany(
+                                "INSERT INTO vietdub_ocr_cache(key,result) VALUES(%s,%s) "
+                                "ON CONFLICT (key) DO UPDATE SET result=EXCLUDED.result, created=now()",
+                                [(keys[index], Jsonb(row)) for index, row in generated.items()],
+                            )
+                        except Exception:
+                            pass
+                data = [cached.get(key, generated[index]) for index, key in enumerate(keys)]
                 if len(data) != len(images):
                     raise ValueError("Incomplete remote OCR")
                 elapsed = time.monotonic() - started

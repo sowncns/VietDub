@@ -498,11 +498,11 @@ with TemporaryDirectory() as root:
         jobs.showTask("export")
         resolution = jobs.property("resolutionIndex")
         enhancement = jobs.property("enhancementIndex")
-        jobs.setProperty("resolutionIndex",4)
+        jobs.setProperty("resolutionIndex",3)
         jobs.setProperty("enhancementIndex",2)
-        assert jobs.property("pixels")=="3840 × 2160", jobs.property("pixels")
+        assert jobs.property("pixels")=="2560 × 1440", jobs.property("pixels")
         jobs.submit("",True)
-        assert store.calls[-1][0]=="preview" and store.calls[-1][1]["height"]==2160
+        assert store.calls[-1][0]=="preview" and store.calls[-1][1]["height"]==1440
         assert store.calls[-1][1]["enhance"]=="anime"
         store.completed.emit(dict(_task="preview",message="OK"))
         jobs.setProperty("resolutionIndex",resolution)

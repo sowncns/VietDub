@@ -171,20 +171,6 @@ def _format_time_hms(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-class _WaveSlices:
-    """Read only the requested samples from Studio's mono 16 kHz WAV."""
-    def __init__(self, source):
-        self.source = source
-
-    def __len__(self):
-        return len(self.source)
-
-    def __getitem__(self, region):
-        start, stop, _ = region.indices(len(self))
-        self.source.seek(start)
-        return self.source.read(max(0, stop - start), dtype="float32")
-
-
 def unload_model():
     global _recognizer, _current_model_dir, _current_language
     with _lock:
@@ -192,13 +178,15 @@ def unload_model():
         _current_model_dir = _current_language = ""
 
 
-def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto", on_progress=None) -> list[dict]:
+def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto", on_progress=None, speech_regions=None) -> list[dict]:
     import soundfile as sf
+
+    from vad_processor import WaveSlices
 
     load_model(model_dir, language=language)
     with sf.SoundFile(audio_path) as source:
         if source.samplerate == 16000 and source.channels == 1:
-            return _decode(_WaveSlices(source), on_progress)
+            return _decode(WaveSlices(source), on_progress, speech_regions)
     # Compatibility for external inputs requiring rate conversion.
     sr, audio = wavfile.read(audio_path)
     if getattr(audio, "ndim", 1) > 1:
@@ -214,7 +202,7 @@ def transcribe_audio(audio_path: str, model_dir: str, *, language: str = "auto",
     return _decode(audio, on_progress)
 
 
-def _decode(audio, on_progress):
+def _decode(audio, on_progress, speech_regions=None):
     from vad_processor import get_speech_segments
     try:
         from native_accel import clean_asr_segments
@@ -230,7 +218,9 @@ def _decode(audio, on_progress):
         except Exception:
             pass  # Progress reporting must not interrupt transcription.
 
-    segments = get_speech_segments(audio, 16000, on_scan=report_scan if on_progress else None)
+    segments = speech_regions
+    if segments is None:
+        segments = get_speech_segments(audio, 16000, on_scan=report_scan if on_progress else None)
     total_segs = len(segments)
     results = []
     pad_samples = int(0.18 * 16000)  # 180ms speech pad to protect initial/final consonants

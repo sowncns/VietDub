@@ -39,12 +39,23 @@ else()
 endif()
 set(ui_files
         qml/Main.qml
+        qml/theme/Theme.qml
+        qml/components/StudioButton.qml
+        qml/components/StudioComboBox.qml
+        qml/components/StudioField.qml
+        qml/components/StudioTextArea.qml
+        qml/components/StudioCheckBox.qml
+        qml/components/StudioSpinBox.qml
+        qml/components/StudioSlider.qml
+        qml/components/SectionCard.qml
+        qml/components/StudioDialog.qml
+        qml/components/SettingsButton.qml
+        qml/components/SettingsDialog.qml
         qml/components/Pipeline.qml
         qml/components/LogBox.qml
         qml/components/SubtitleMemory.qml
         qml/components/TranslationStyle.qml
         qml/components/ProjectHome.qml
-        qml/theme/Theme.qml
         qml/components/ProjectBar.qml
         qml/components/ProButton.qml
         qml/components/ResourceButton.qml

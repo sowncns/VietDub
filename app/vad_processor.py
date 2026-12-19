@@ -1,30 +1,45 @@
 import os
+import time
 import traceback
+
 import numpy as np
-from runtime_paths import bin_path
+from runtime_paths import workspace_root
+from services.resource_download_service import ResourceDownloadService
 
 _VAD = None
 _VAD_CONFIG = None
 _WINDOW_SIZE = 0
+_VAD_ERROR = ""
+_RETRY_AFTER = 0.0
+
+
+def ensure_silero_model() -> str:
+    global _RETRY_AFTER
+    service = ResourceDownloadService(workspace_root())
+    model = service.silero_model_path()
+    if model:
+        _RETRY_AFTER = 0.0
+        return model
+    if time.monotonic() < _RETRY_AFTER:
+        raise RuntimeError(_VAD_ERROR or "Silero VAD download temporarily unavailable")
+    try:
+        service.download_resource("sensevoice:vad")
+    except Exception:
+        _RETRY_AFTER = time.monotonic() + 60
+        raise
+    _RETRY_AFTER = 0.0
+    return os.path.join(service.workspace_root, "bin", "silero_vad.onnx")
 
 
 def _ensure_vad():
-    global _VAD, _VAD_CONFIG, _WINDOW_SIZE
+    global _VAD, _VAD_CONFIG, _WINDOW_SIZE, _VAD_ERROR
     if _VAD is not None:
         return
 
     try:
         import sherpa_onnx
 
-        # The source tree can have a bin directory without the installed model.
-        model = bin_path("silero_vad.onnx")
-        print(f"[VAD] model: {model}, exists={os.path.exists(model)}")
-
-        if not os.path.exists(model):
-            print("[VAD] model not found")
-            _VAD = False
-            return
-
+        model = ensure_silero_model()
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = model
         # Lower threshold from 0.5 -> 0.35 so soft/whispered dialogue under BGM is not dropped.
@@ -39,18 +54,39 @@ def _ensure_vad():
 
         _VAD = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=30)
         _VAD_CONFIG = config
+        _VAD_ERROR = ""
         print(f"[VAD] initialized OK, window_size={_WINDOW_SIZE}")
 
-    except Exception:
+    except Exception as exc:
         traceback.print_exc()
-        _VAD = False
+        _VAD = None
+        _VAD_ERROR = str(exc)
+
+
+class WaveSlices:
+    """Expose a seekable sound file as mono slices for VAD and recognition."""
+    def __init__(self, source, *, first_channel=False):
+        self.source = source
+        self.first_channel = first_channel
+
+    def __len__(self):
+        return len(self.source)
+
+    def __getitem__(self, region):
+        start, stop, _ = region.indices(len(self))
+        self.source.seek(start)
+        audio = self.source.read(max(0, stop - start), dtype="float32")
+        if audio.ndim == 1:
+            return audio
+        return audio[:, 0] if self.first_channel else audio.mean(axis=1)
 
 
 def get_speech_segments(audio: np.ndarray, sr: int = 16000, *, on_scan=None) -> list[dict]:
     _ensure_vad()
 
-    if _VAD is False:
-        message = "Silero VAD is unavailable; refusing unsafe full-audio fallback."
+    if _VAD is None:
+        detail = f" ({_VAD_ERROR})" if _VAD_ERROR else ""
+        message = f"Silero VAD is unavailable{detail}; refusing unsafe full-audio fallback."
         print(f"[VAD] {message}")
         raise RuntimeError(message)
 

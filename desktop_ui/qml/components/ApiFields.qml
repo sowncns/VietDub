@@ -8,28 +8,30 @@ ColumnLayout {
     required property var jobs
     Layout.fillWidth: true
     enabled: !jobs.running
-    spacing: 4
+    spacing: 6
+
     RowLayout {
-        ComboBox {
+        spacing: 8
+        StudioComboBox {
             objectName: "aiModel"
             Layout.fillWidth: true
-            Layout.preferredWidth: 190
+            Layout.preferredWidth: 185
             visible: fields.jobs.preset
             model: fields.jobs.presetModels[fields.jobs.providerId] || []
             currentIndex: fields.jobs.modelIndex
             onActivated: index => fields.jobs.modelIndex = index
         }
-        TextField {
+        StudioField {
             visible: !fields.jobs.preset
             Layout.fillWidth: true
-            placeholderText: "Model"
+            placeholderText: "Tên model (vd: qwen2.5:14b)"
             text: fields.jobs.customModel
             onTextEdited: fields.jobs.customModel = text
         }
-        TextField {
+        StudioField {
             objectName: "apiKey"
             Layout.fillWidth: true
-            Layout.preferredWidth: 190
+            Layout.preferredWidth: 185
             echoMode: TextInput.Password
             enabled: !["save","delete"].includes(fields.jobs.vaultAction)
             placeholderText: fields.jobs.savedKey ? "Đã lưu · nhập để thay" : "API key"
@@ -37,53 +39,52 @@ ColumnLayout {
             onTextEdited: fields.jobs.sessionKey = text
         }
     }
-    TextField {
+    StudioField {
         Layout.fillWidth: true
         visible: !fields.jobs.preset
-        placeholderText: "Base URL tùy chọn"
+        placeholderText: "Base URL tùy chọn (để trống nếu dùng mặc định)"
         text: fields.jobs.customUrl
         onTextEdited: fields.jobs.customUrl = text
     }
     RowLayout {
         Layout.fillWidth: true
-        Button {
+        spacing: 6
+        StudioButton {
             objectName: "saveApiKey"
+            implicitHeight: 30
             text: fields.jobs.savedKey ? "Cập nhật key" : "Lưu key trên máy"
             enabled: !!fields.jobs.sessionKey.trim() && !fields.jobs.vaultAction
             onClicked: fields.jobs.keyAction("save")
         }
-        Button {
+        StudioButton {
             objectName: "deleteApiKey"
+            implicitHeight: 30
+            danger: true
             visible: fields.jobs.savedKey
             enabled: !fields.jobs.vaultAction
             text: "Xóa key"
             onClicked: fields.jobs.keyAction("delete")
         }
-        Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            font.pixelSize: 12
-            color: Theme.muted
-            text: fields.jobs.vaultAction ? "Đang xử lý…" : fields.jobs.vaultMessage ||
-                (fields.jobs.sessionKey.trim() ? "Key mới chỉ dùng cho phiên này" :
-                 fields.jobs.savedKey ? "Tự dùng key đã lưu" : "Lưu trong kho khóa hệ điều hành")
-        }
-    }
-    RowLayout {
-        Button {
+        StudioButton {
             objectName: "checkConnection"
+            implicitHeight: 30
             text: fields.jobs.checking ? "Đang kiểm tra…" : "Kiểm tra kết nối"
             onClicked: fields.jobs.checkConnection()
         }
-        Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            font.pixelSize: 12
-            text: fields.jobs.checkMessage || (fields.jobs.keyReady
-                ? "Gửi một câu thử ngắn, có thể tốn token." : "Nhập API key để bật bước dịch.")
-            color: !fields.jobs.checkMessage || fields.jobs.checking ? Theme.muted
-                : fields.jobs.checkPassed ? Theme.success : Theme.warning
-        }
+    }
+    Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        font.pixelSize: 12
+        text: fields.jobs.checkMessage
+            ? fields.jobs.checkMessage
+            : (fields.jobs.vaultAction ? "Đang xử lý kho khóa…" : (fields.jobs.vaultMessage ||
+                (fields.jobs.sessionKey.trim() ? "Key mới chỉ dùng cho phiên này (bấm Lưu key để ghi nhớ)."
+                : fields.jobs.savedKey ? "Đang dùng API key đã lưu trên máy."
+                : "Nhập API key để bật bước dịch AI.")))
+        color: fields.jobs.checkMessage && !fields.jobs.checking
+            ? (fields.jobs.checkPassed ? Theme.success : Theme.warning)
+            : Theme.muted
     }
 }

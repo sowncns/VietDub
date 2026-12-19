@@ -9,7 +9,7 @@ Popup {
     required property var host
     anchors.centerIn: parent
     width: Math.min(540, host.width - 48)
-    padding: 30
+    padding: 26
     modal: true
     focus: true
     closePolicy: Popup.NoAutoClose
@@ -55,20 +55,20 @@ Popup {
             setup.close()
         }
     }
-    background: Rectangle { color: Theme.panel; radius: 18; border.color: Theme.border }
-    Overlay.modal: Rectangle { color: "#e610131b" }
+    background: Rectangle { color: Theme.panel; radius: 16; border.width: 1; border.color: Theme.borderStrong }
+    Overlay.modal: Rectangle { color: "#e6090c12" }
     contentItem: ColumnLayout {
         spacing: 14
         RowLayout {
-            spacing: 12
-            Image { source: "vietdub.png"; Layout.preferredWidth: 42; Layout.preferredHeight: 42; mipmap: true }
-            Label { text: "VietDub Studio"; font.pixelSize: 21; font.bold: true }
+            spacing: 10
+            Image { source: "vietdub.png"; Layout.preferredWidth: 40; Layout.preferredHeight: 40; mipmap: true }
+            Label { text: "VietDub Studio"; font.pixelSize: 20; font.bold: true }
         }
         Label {
-            Layout.topMargin: 8
-            font.pixelSize: 17
+            Layout.topMargin: 4
+            font.pixelSize: 16
             font.bold: true
-            text: setup.skipping ? "Đang dừng…" : setup.errorText ? "Chưa cài đủ tài nguyên"
+            text: setup.skipping ? "Đang dừng…" : setup.errorText ? "Chưa cài đủ tài nguyên AI"
                 : setup.total ? "Đang tải và cài đặt tài nguyên AI" : "Đang kiểm tra tài nguyên…"
         }
         RowLayout {
@@ -78,15 +78,24 @@ Popup {
                 elide: Text.ElideRight
                 text: (setup.info.index || 0) + "/" + setup.total + "   " + (setup.info.name || "")
             }
-            Label { text: setup.percent >= 0 ? setup.percent + "%" : ""; color: Theme.text }
+            Label { text: setup.percent >= 0 ? setup.percent + "%" : ""; color: "#9ec3ff"; font.bold: true }
         }
         ProgressBar {
             objectName: "setupProgress"
             visible: !setup.errorText
             Layout.fillWidth: true
-            Layout.preferredHeight: 9
+            Layout.preferredHeight: 8
             indeterminate: !setup.total || setup.percent < 0
             value: setup.fraction
+            background: Rectangle { radius: 4; color: Theme.border }
+            contentItem: Item {
+                Rectangle {
+                    width: parent.parent.indeterminate ? parent.width * 0.35 : parent.parent.visualPosition * parent.width
+                    height: parent.height
+                    radius: 4
+                    color: Theme.accent
+                }
+            }
         }
         Label {
             Layout.fillWidth: true
@@ -94,7 +103,7 @@ Popup {
             wrapMode: Text.WrapAnywhere
             maximumLineCount: 5
             elide: Text.ElideRight
-            color: setup.errorText ? "#ffaaaa" : Theme.muted
+            color: setup.errorText ? Theme.danger : Theme.muted
             text: setup.errorText || (setup.info.message || "").replace("Downloading...", "Đang tải…")
                 .replace("Extracting files...", "Đang giải nén…").replace("Downloading zip file...", "Đang kết nối…")
             visible: text.length > 0
@@ -102,14 +111,16 @@ Popup {
         Label {
             Layout.fillWidth: true
             color: Theme.muted
+            font.pixelSize: 12
             wrapMode: Text.Wrap
-            text: setup.errorText ? "Kiểm tra kết nối và dung lượng đĩa. Thử lại chỉ tải các gói còn thiếu."
-                : "Lần đầu có thể cần vài GB. Các gói đã cài sẽ được giữ lại khi mở ứng dụng lần sau."
+            text: setup.errorText ? "Kiểm tra kết nối mạng và dung lượng ổ đĩa. Bấm Thử lại để tiếp tục tải các gói còn thiếu."
+                : "Lần đầu khởi chạy có thể cần vài GB. Các mô hình đã cài sẽ được giữ sẵn cho những lần mở sau."
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight
-            Button { text: "Để sau"; enabled: !setup.skipping; onClicked: setup.skip() }
-            Button { text: "Thử lại"; visible: !!setup.errorText; highlighted: true; onClicked: setup.begin() }
+            spacing: 8
+            StudioButton { text: "Để sau"; enabled: !setup.skipping; onClicked: setup.skip() }
+            StudioButton { text: "Thử lại"; visible: !!setup.errorText; highlighted: true; onClicked: setup.begin() }
         }
     }
 }

@@ -25,7 +25,6 @@ ApplicationWindow {
     palette.window: Theme.panel
     palette.button: Theme.panelRaised
     palette.base: Theme.window
-    // Qt Basic uses Light for hovered menu rows and Mid for open combo boxes.
     palette.light: Theme.accentSoft
     palette.midlight: "#345488"
     palette.mid: Theme.border
@@ -97,6 +96,7 @@ ApplicationWindow {
     property alias license: licensing
     LicenseDialog { id: licensing; host: ApplicationWindow.window }
     property alias resources: resourcesDialog
+    property alias settings: settingsDialog
     Pipeline { id: workflow; jobs: jobsDialog }
     Jobs { id: jobsDialog; host: ApplicationWindow.window; flow: workflow }
     property alias trainingConsent: consent
@@ -112,10 +112,16 @@ ApplicationWindow {
     StartupSetup { id: setup; host: app; onClosed: consent.askOnce() }
     Component.onCompleted: if (store) setup.begin()
     Resources { id: resourcesDialog; host: ApplicationWindow.window }
+    SettingsDialog { id: settingsDialog; host: ApplicationWindow.window }
     function openResources() {
         if (!home) previewPlayer.pause()
         resourcesDialog.open()
     }
+    function openSettings() {
+        if (!home) previewPlayer.pause()
+        settingsDialog.open()
+    }
+    Shortcut { sequence: "Ctrl+,"; onActivated: app.openSettings() }
     readonly property bool logVisible: logDialog.visible
     property var minimizedJob: null
     function minimizeJob(dialog) {
@@ -130,17 +136,27 @@ ApplicationWindow {
         dialog.open()
     }
     function openLog() { logDialog.open() }
-    Dialog {
+    StudioDialog {
         id: logDialog
         anchors.centerIn: parent
         modal: true
         objectName: "largeLog"
         title: jobsDialog.running ? jobsDialog.statusText : "Nhật ký xử lý"
         onClosed: if (!jobsDialog.running) app.restoreJob()
-        width: app.width - 40
-        height: app.height - 40
-        contentItem: LogBox { jobs: jobsDialog }
-        standardButtons: Dialog.Close
+        width: app.width - 48
+        height: app.height - 48
+        contentItem: ColumnLayout {
+            spacing: 10
+            LogBox {
+                jobs: jobsDialog
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                StudioButton { text: "Đóng"; highlighted: true; onClicked: logDialog.close() }
+            }
+        }
     }
     function openContext() {
         previewPlayer.pause()
@@ -390,21 +406,26 @@ ApplicationWindow {
         controls: app
     }
     component Grip: Rectangle {
-        implicitWidth: 5
-        implicitHeight: 5
-        color: SplitHandle.hovered || SplitHandle.pressed ? Theme.accent : "#111317"
+        implicitWidth: 4
+        implicitHeight: 4
+        color: SplitHandle.hovered || SplitHandle.pressed ? Theme.accent : Theme.window
     }
     footer: ToolBar {
         visible: !app.home && (!app.focusView || jobsDialog.running)
-        implicitHeight: 32
-        background: Rectangle { color: Theme.panel }
+        implicitHeight: 30
+        background: Rectangle {
+            color: Theme.panel
+            Rectangle { width: parent.width; height: 1; color: Theme.borderSubtle }
+        }
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 8
-            anchors.rightMargin: 12
-            Button {
+            anchors.rightMargin: 10
+            spacing: 8
+            StudioButton {
                 objectName: "toggleLog"
                 flat: true
+                implicitHeight: 24
                 text: app.showLog ? "▾  Thu gọn nhật ký" : "▴  Nhật ký"
                 ToolTip.visible: hovered
                 ToolTip.text: "Mở hoặc thu gọn nhật ký (Ctrl+L)"
@@ -418,15 +439,23 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
+                font.pixelSize: 12
                 color: Theme.muted
                 text: jobsDialog.lastLine || "Sẵn sàng"
             }
-            Button {
+            StudioButton {
                 visible: !!app.minimizedJob
+                implicitHeight: 24
+                highlighted: jobsDialog.running
                 text: jobsDialog.running ? jobsDialog.statusText + " · Mở lại" : "Xem kết quả"
                 onClicked: app.restoreJob()
             }
-            Button { text: "Nhật ký lớn"; flat: true; onClicked: app.openLog() }
+            StudioButton {
+                text: "Nhật ký lớn"
+                flat: true
+                implicitHeight: 24
+                onClicked: app.openLog()
+            }
         }
     }
     SplitView {
@@ -435,11 +464,11 @@ ApplicationWindow {
         anchors.topMargin: bar.height
         orientation: Qt.Vertical
         handle: Grip {
-            implicitHeight: 10
+            implicitHeight: 8
             Rectangle {
                 anchors.centerIn: parent
-                width: 72; height: 4; radius: 2
-                color: Theme.muted
+                width: 56; height: 3; radius: 2
+                color: parent.SplitHandle.hovered || parent.SplitHandle.pressed ? "white" : Theme.borderStrong
             }
         }
         SplitView {
@@ -452,7 +481,7 @@ ApplicationWindow {
                 visible: app.showTools && !app.focusView
                 controls: app
                 SplitView.minimumWidth: 214
-                SplitView.preferredWidth: Math.round(app.width * 0.2)
+                SplitView.preferredWidth: Math.round(app.width * 0.20)
                 SplitView.maximumWidth: Math.floor(app.width * 0.31)
             }
             PreviewCanvas {
@@ -465,9 +494,9 @@ ApplicationWindow {
                 visible: app.showProps && !app.focusView
                 controls: app
                 propertiesMode: true
-                SplitView.minimumWidth: 214
-                SplitView.preferredWidth: Math.round(app.width * 0.21)
-                SplitView.maximumWidth: Math.floor(app.width * 0.31)
+                SplitView.minimumWidth: 220
+                SplitView.preferredWidth: Math.round(app.width * 0.22)
+                SplitView.maximumWidth: Math.floor(app.width * 0.32)
             }
         }
         Timeline {
@@ -523,40 +552,57 @@ ApplicationWindow {
         }
         function onFailed(message) { errorText.text = message; errorBox.open() }
     }
-    Dialog {
+    StudioDialog {
         id: copyBox
         anchors.centerIn: parent
         modal: true
-        title: "Lưu bản sao"
-        width: 410
-        ColumnLayout {
-            width: parent.width
-            TextField { id: copyName; Layout.fillWidth: true; maximumLength: 180; placeholderText: "Tên dự án" }
+        title: "Lưu bản sao dự án"
+        width: 420
+        contentItem: ColumnLayout {
+            spacing: 12
+            StudioField {
+                id: copyName
+                Layout.fillWidth: true
+                maximumLength: 180
+                placeholderText: "Tên dự án"
+                onAccepted: if (text.trim()) copyBox.accept()
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                Button { text: "Hủy"; onClicked: copyBox.close() }
-                Button { text: "Lưu"; highlighted: true; enabled: !!copyName.text.trim(); onClicked: copyBox.accept() }
+                spacing: 8
+                StudioButton { text: "Hủy"; onClicked: copyBox.close() }
+                StudioButton { text: "Lưu bản sao"; highlighted: true; enabled: !!copyName.text.trim(); onClicked: copyBox.accept() }
             }
         }
         onAccepted: app.store.copy(copyName.text)
     }
-    Dialog {
+    StudioDialog {
         id: errorBox
         modal: true
         anchors.centerIn: parent
         title: "VietDub Studio"
-        standardButtons: Dialog.Ok
-        Label { id: errorText; width: 360; wrapMode: Text.Wrap }
+        width: 420
+        contentItem: ColumnLayout {
+            spacing: 14
+            Label { id: errorText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.textSecondary }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                StudioButton { text: "Đóng"; highlighted: true; onClicked: errorBox.close() }
+            }
+        }
     }
     Popup {
         anchors.centerIn: parent
         modal: true
+        padding: 18
         closePolicy: Popup.NoAutoClose
         visible: app.store ? app.store.busy : false
-        RowLayout {
-            BusyIndicator { running: parent.visible }
-            Label { text: "Đang đọc video…" }
+        background: Rectangle { color: Theme.panel; radius: 12; border.color: Theme.borderStrong }
+        Overlay.modal: Rectangle { color: "#99090c12" }
+        contentItem: RowLayout {
+            spacing: 12
+            BusyIndicator { running: parent.visible; implicitWidth: 26; implicitHeight: 26 }
+            Label { text: "Đang đọc video…"; font.bold: true }
         }
     }
 }
-

@@ -57,13 +57,14 @@ class SpeechTiming:
             self._regions = []
             try:
                 import soundfile
-                from vad_processor import get_speech_segments
+                from vad_processor import WaveSlices, get_speech_segments
 
-                audio, sample_rate = soundfile.read(self.audio_path, dtype="float32", always_2d=True)
-                if sample_rate == 16000:
-                    self._regions = [interval for row in get_speech_segments(audio[:, 0], sample_rate)
-                                     if (interval := _bounds(row)) is not None]
-                    self._region_ends = [right for _, right in self._regions]
+                with soundfile.SoundFile(self.audio_path) as source:
+                    if source.samplerate == 16000:
+                        audio = WaveSlices(source, first_channel=True)
+                        self._regions = [interval for row in get_speech_segments(audio, 16000)
+                                         if (interval := _bounds(row)) is not None]
+                        self._region_ends = [right for _, right in self._regions]
             except (OSError, RuntimeError, ValueError, ImportError) as exc:
                 print(f"[ASR Timing] Speech regions unavailable: {exc}")
         index = bisect_right(self._region_ends, start)

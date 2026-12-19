@@ -11,6 +11,10 @@ import tempfile
 
 def groups(task, opts, gpu):
     needed = set()
+    if task == "ocr" and opts.get("pipelineTranslate") and not opts.get("ai"):
+        needed.add("translate")
+    if task in ("ocr", "translate") and opts.get("pipelineVoice") and opts.get("pipelineTranslate"):
+        needed.update(("voice", "audio"))
     if task in ("check_api","translate","context","summary","shorten","hooks","recap"):
         needed.add("translate")
     if task in ("review","identity","speakers","stt","hybrid","voice","revoice","clone"):
@@ -19,6 +23,11 @@ def groups(task, opts, gpu):
         needed.add("downloads")
     if task in ("ocr", "hybrid", "region"):
         needed.add("ocr")
+        if opts.get("ocrRuntime") == "openvino" or (
+                opts.get("ocrRuntime", "auto") == "auto" and not gpu
+                and "intel" in os.getenv("PROCESSOR_IDENTIFIER", "").lower()
+                and int(os.getenv("STUDIO_OCR_ROOM_MB", "0")) >= 2048):
+            needed.add("openvino")
     if task in ("stt", "hybrid", "speakers"):
         needed.add("speech" if opts.get("asr","sensevoice") == "sensevoice" else "whisper")
     if task in ("voice","clone","revoice"):
@@ -78,7 +87,11 @@ def prepare(job, root, gpu, progress):
     service = ResourceDownloadService(str(root))
     models = set()
     if task in ("ocr","hybrid"):
-        models.add("ocr:engine")
+        from ocr_quality import OCR_PACKS
+        selected = opts.get("ocrModel", "default")
+        if selected in ("cascade", "default"):
+            selected = "v6-tiny"
+        models.add("ocr:" + selected if selected in OCR_PACKS else "ocr:engine")
     if task in ("stt","hybrid") and opts.get("asr","sensevoice")=="sensevoice":
         models.add("sensevoice:model")
     if task=="speakers" or task=="stt" and opts.get("diarize"):

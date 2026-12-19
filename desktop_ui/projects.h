@@ -3,6 +3,8 @@
 #include <QVariant>
 #include <QUrl>
 #include <QProcess>
+#include <QTemporaryDir>
+#include <QSharedPointer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
@@ -30,6 +32,7 @@ public:
     Q_INVOKABLE bool saveContext(QVariantMap workspace);
     Q_INVOKABLE void run(QString task, QVariantMap options, QUrl input);
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void finishPipeline() { if (!worker) pipelineDir.reset(); }
     Q_INVOKABLE void stopSharing();
     Q_INVOKABLE void apiKeyAction(int requestId, QVariantMap options);
     Q_SIGNAL void apiKeyFinished(int requestId, bool ok, bool saved);
@@ -57,6 +60,8 @@ private:
     QVariantMap catalog, devices;
     bool pending = false;
     QProcess *worker = nullptr;
+    QSharedPointer<QTemporaryDir> pipelineDir;
+    QString pipelineRun;
     QVariantMap current;
     void create(QVariantMap project);
     bool updateFields(const QVariantMap &fields);

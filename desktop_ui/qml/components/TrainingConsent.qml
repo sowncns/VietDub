@@ -27,34 +27,31 @@ Popup {
         prefs.sync()
         close()
     }
-    background: Rectangle { color: Theme.panel; border.color: Theme.border; radius: 16 }
-    Overlay.modal: Rectangle { color: "#b310131b" }
+    background: Rectangle { color: Theme.panel; border.width: 1; border.color: Theme.borderStrong; radius: 16 }
+    Overlay.modal: Rectangle { color: "#bf090c12" }
     contentItem: ColumnLayout {
-        spacing: 14
+        spacing: 12
+        Label {
+            Layout.fillWidth: true
+            text: "Cải thiện chất lượng dịch AI"
+            font.pixelSize: 17
+            font.bold: true
+            horizontalAlignment: Text.AlignHCenter
+        }
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 16
-            font.bold: true
-            text: "Bạn có đồng ý gửi phụ đề gốc, câu trước và sau, bản dịch AI (kể cả khi dùng API key riêng), bản sửa và phong cách dịch cho VietDub sau khi xuất video để train AI không?"
+            color: Theme.textSecondary
+            text: "Bạn có đồng ý chia sẻ phụ đề gốc, ngữ cảnh câu liền kề, bản dịch AI, bản chỉnh sửa và phong cách dịch cho VietDub sau khi xuất video để huấn luyện cải thiện AI không?"
         }
         RowLayout {
-            Layout.topMargin: 4
+            Layout.topMargin: 6
             Layout.fillWidth: true
             uniformCellSizes: true
             spacing: 10
-            Choice { objectName: "declineTraining"; text: "Không chia sẻ"; onClicked: consent.choose(false) }
-            Choice { objectName: "allowTraining"; text: "Đồng ý"; onClicked: consent.choose(true) }
-        }
-    }
-    component Choice: Button {
-        Layout.fillWidth: true
-        implicitHeight: 38
-        background: Rectangle {
-            radius: 8
-            border.color: parent.visualFocus ? Theme.accent : Theme.border
-            color: parent.down ? Theme.accentSoft : parent.hovered ? Theme.border : Theme.panelRaised
+            StudioButton { objectName: "declineTraining"; Layout.fillWidth: true; implicitHeight: 38; text: "Không chia sẻ"; onClicked: consent.choose(false) }
+            StudioButton { objectName: "allowTraining"; Layout.fillWidth: true; implicitHeight: 38; highlighted: true; text: "Đồng ý chia sẻ"; onClicked: consent.choose(true) }
         }
     }
 }

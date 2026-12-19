@@ -6,6 +6,11 @@ CREATE TABLE IF NOT EXISTS vietdub_jobs (
     size integer NOT NULL CHECK (size BETWEEN 1 AND 4194304),
     images bytea[], params jsonb, result jsonb
 );
+CREATE TABLE IF NOT EXISTS vietdub_ocr_cache (
+    key text PRIMARY KEY,
+    result jsonb NOT NULL,
+    created timestamptz NOT NULL DEFAULT now()
+);
 
 -- Reserve before sending any images. Serialize admission across all clients.
 CREATE OR REPLACE FUNCTION vietdub_reserve(job uuid, amount integer)

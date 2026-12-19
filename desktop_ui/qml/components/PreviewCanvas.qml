@@ -7,30 +7,35 @@ import CapCap
 Rectangle {
     id: viewer
     required property var controls
-    color: "#111316"
+    color: Theme.surface
+
     component TrackSlider: Slider {
         id: slider
         implicitHeight: 22
         leftPadding: 6
         rightPadding: 6
+        hoverEnabled: true
         background: Rectangle {
             x: slider.leftPadding
             y: (slider.height-height)/2
             width: slider.availableWidth
             height: 4
             radius: 2
-            color: "#374154"
+            color: Theme.border
             Rectangle { width: parent.width * slider.visualPosition; height: 4; radius: 2; color: Theme.accent }
         }
         handle: Rectangle {
-            width: slider.hovered || slider.pressed ? 13 : 10
+            width: slider.hovered || slider.pressed ? 14 : 11
             height: width
             radius: width/2
             x: slider.leftPadding + slider.visualPosition * (slider.availableWidth-width)
             y: (slider.height-height)/2
-            color: slider.enabled ? "#bad8ff" : Theme.muted
+            color: slider.enabled ? "#d0e4ff" : Theme.muted
+            border.width: 1
+            border.color: Theme.accent
         }
     }
+
     property var edits: []
     property int activeClip: 0
     readonly property int sourceLength: player.duration
@@ -161,11 +166,13 @@ Rectangle {
                 ? devices.audioOutputs[deviceList.currentIndex - 1] : devices.defaultAudioOutput
         }
     }
+
+    // Video Stage
     Rectangle {
         anchors.fill: parent
-        anchors.topMargin: 40
+        anchors.topMargin: 42
         anchors.bottomMargin: 66
-        color: "#08090b"
+        color: "#07090d"
         Item {
             id: footage
             transform: Scale {
@@ -202,96 +209,206 @@ Rectangle {
             text: player.error ? player.errorString : !viewer.controls.project ? "Chưa có video" : ""
         }
     }
-    RowLayout {
-        anchors.left: parent.left; anchors.right: parent.right
-        anchors.margins: 8; height: 40
-        Label { visible: !viewer.voicePath; text: "Xem trước"; font.bold: true; color: Theme.text }
-        CheckBox {
-            objectName: "previewVoice"
-            visible: !!viewer.voicePath
-            enabled: viewer.voiceReady
-            text: voicePlayer.error ? "Lỗi giọng" : "Lồng tiếng"
-            focusPolicy: Qt.NoFocus
-            checked: viewer.hearVoice
-            onToggled: viewer.hearVoice = checked
-            ToolTip.visible: hovered
-            ToolTip.text: "Bật hoặc tắt giọng dịch khi xem trước"
-        }
-        Item { Layout.fillWidth: true }
-        Button {
-            objectName: "flipVideo"
-            text: "Lật ▾"
-            enabled: !!viewer.controls.project && !viewer.controls.lockedTrack(0)
-            flat: true
-            onClicked: flips.open()
-            Menu {
-                id: flips
-                y: parent.height
-                MenuItem { text: "Lật ngang"; checkable: true; checked: !!viewer.controls.workspace.mirror; onTriggered: viewer.controls.flip("mirror") }
-                MenuItem { text: "Lật dọc"; checkable: true; checked: !!viewer.controls.workspace.flipVertical; onTriggered: viewer.controls.flip("flipVertical") }
+
+    // Preview Header Toolbar
+    Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 42
+        color: Theme.panel
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 6
+
+            Label {
+                visible: !viewer.voicePath
+                text: "Xem trước"
+                font.bold: true
+                font.pixelSize: 13
+                color: Theme.textSecondary
             }
-        }
-        ComboBox {
-            id: deviceList
-            objectName: "outputDevices"
-            Layout.preferredWidth: Math.min(230, viewer.width - 326)
-            Layout.minimumWidth: 100
-            focusPolicy: Qt.NoFocus
-            model: ["Âm thanh hệ thống"].concat(devices.audioOutputs.map(d => d.description))
-            displayText: currentIndex > 0 ? currentText : "Âm thanh hệ thống"
-            ToolTip.visible: hovered
-            ToolTip.text: sound.device.description
-        }
-        Button {
-            flat: true; focusPolicy: Qt.NoFocus
-            text: viewer.controls.focusView ? "Thu nhỏ   F11" : "Mở rộng   F11"
-            onClicked: viewer.controls.focusView = !viewer.controls.focusView
+            StudioCheckBox {
+                objectName: "previewVoice"
+                visible: !!viewer.voicePath
+                enabled: viewer.voiceReady
+                text: voicePlayer.error ? "Lỗi giọng" : "Nghe lồng tiếng"
+                focusPolicy: Qt.NoFocus
+                checked: viewer.hearVoice
+                onToggled: viewer.hearVoice = checked
+                ToolTip.visible: hovered
+                ToolTip.text: "Bật hoặc tắt giọng dịch khi xem trước"
+            }
+            Item { Layout.fillWidth: true }
+            StudioButton {
+                objectName: "flipVideo"
+                text: (viewer.controls.workspace.mirror || viewer.controls.workspace.flipVertical) ? "Lật (Đang bật) ▾" : "Lật khung ▾"
+                checked: !!viewer.controls.workspace.mirror || !!viewer.controls.workspace.flipVertical
+                enabled: !!viewer.controls.project && !viewer.controls.lockedTrack(0)
+                flat: true
+                implicitHeight: 28
+                focusPolicy: Qt.NoFocus
+                onClicked: flips.open()
+                Menu {
+                    id: flips
+                    y: parent.height + 2
+                    background: Rectangle {
+                        implicitWidth: 150
+                        color: "#171d2a"
+                        radius: 8
+                        border.color: Theme.borderStrong
+                    }
+                    MenuItem {
+                        text: (viewer.controls.workspace.mirror ? "✓  " : "    ") + "Lật ngang"
+                        onTriggered: viewer.controls.flip("mirror")
+                    }
+                    MenuItem {
+                        text: (viewer.controls.workspace.flipVertical ? "✓  " : "    ") + "Lật dọc"
+                        onTriggered: viewer.controls.flip("flipVertical")
+                    }
+                }
+            }
+            StudioComboBox {
+                id: deviceList
+                objectName: "outputDevices"
+                Layout.preferredWidth: Math.min(210, Math.max(110, viewer.width - 340))
+                Layout.minimumWidth: 100
+                implicitHeight: 28
+                focusPolicy: Qt.NoFocus
+                model: ["Âm thanh hệ thống"].concat(devices.audioOutputs.map(d => d.description))
+                displayText: currentIndex > 0 ? currentText : "Âm thanh hệ thống"
+                ToolTip.visible: hovered
+                ToolTip.text: sound.device.description
+            }
+            StudioButton {
+                flat: true
+                implicitHeight: 28
+                focusPolicy: Qt.NoFocus
+                text: viewer.controls.focusView ? "Thu nhỏ · F11" : "Toàn khung · F11"
+                onClicked: viewer.controls.focusView = !viewer.controls.focusView
+            }
         }
     }
-    ColumnLayout {
+
+    // Bottom Transport Controls
+    Rectangle {
         anchors.bottom: parent.bottom
-        anchors.left: parent.left; anchors.right: parent.right
-        anchors.leftMargin: 8; anchors.rightMargin: 8
-        height: 66; spacing: 0
-        TrackSlider {
-            id: scrub
-            Layout.fillWidth: true
-            focusPolicy: Qt.NoFocus
-            enabled: viewer.seekable
-            to: Math.max(1, viewer.duration)
-            value: viewer.position
-            onMoved: viewer.seek(value)
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 2
-            Label { text: viewer.clock(viewer.position); font.family: "Consolas"; color: "#8eb8ff" }
-            Label { text: " / " + viewer.clock(viewer.duration); visible: viewer.width > 510; font.family: "Consolas"; color: Theme.muted }
-            Item { Layout.fillWidth: true }
-            ComboBox {
-                visible: viewer.width > 660
-                Layout.preferredWidth: 78
-                model: ["0.5×","0.75×","1×","1.25×","1.5×","2×"]
-                currentIndex: 2
-                onActivated: player.playbackRate = [0.5,0.75,1,1.25,1.5,2][currentIndex]
-            }
-            Button { implicitWidth: 39; text: "−5s"; flat: true; focusPolicy: Qt.NoFocus; enabled: viewer.seekable; onClicked: viewer.seek(viewer.position - 5000) }
-            Button {
-                implicitWidth: 42
-                implicitHeight: 30
-                background: Rectangle { radius: 15; color: parent.hovered ? "#639aff" : "#326fde" }
-                text: viewer.playing ? "Ⅱ" : "▶"; highlighted: true; focusPolicy: Qt.NoFocus; enabled: viewer.ready; onClicked: viewer.toggle(); Accessible.name: viewer.playing ? "Tạm dừng" : "Phát" }
-            Button { implicitWidth: 39; text: "+5s"; flat: true; focusPolicy: Qt.NoFocus; enabled: viewer.seekable; onClicked: viewer.seek(viewer.position + 5000) }
-            Item { Layout.fillWidth: true }
-            Button { implicitWidth: 62; text: sound.muted ? "Bật âm" : "Tắt âm"; flat: true; focusPolicy: Qt.NoFocus; onClicked: sound.muted = !sound.muted }
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 66
+        color: Theme.panel
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.borderSubtle }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            anchors.bottomMargin: 4
+            spacing: 0
+
             TrackSlider {
-                id: volumeSlider
-                Layout.preferredWidth: viewer.width < 500 ? 48 : 78; Layout.minimumWidth: 34
+                id: scrub
+                Layout.fillWidth: true
                 focusPolicy: Qt.NoFocus
-                value: 0.7
-                onMoved: sound.muted = false
+                enabled: viewer.seekable
+                to: Math.max(1, viewer.duration)
+                value: viewer.position
+                onMoved: viewer.seek(value)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Rectangle {
+                    implicitWidth: timeRow.implicitWidth + 14
+                    implicitHeight: 26
+                    radius: 6
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Row {
+                        id: timeRow
+                        anchors.centerIn: parent
+                        Label { text: viewer.clock(viewer.position); font.family: "Consolas"; font.pixelSize: 12; color: "#8eb8ff" }
+                        Label { text: " / " + viewer.clock(viewer.duration); visible: viewer.width > 510; font.family: "Consolas"; font.pixelSize: 12; color: Theme.muted }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                StudioComboBox {
+                    visible: viewer.width > 640
+                    Layout.preferredWidth: 78
+                    implicitHeight: 28
+                    focusPolicy: Qt.NoFocus
+                    model: ["0.5×","0.75×","1×","1.25×","1.5×","2×"]
+                    currentIndex: 2
+                    onActivated: player.playbackRate = [0.5,0.75,1,1.25,1.5,2][currentIndex]
+                }
+
+                StudioButton {
+                    implicitWidth: 42
+                    implicitHeight: 28
+                    text: "−5s"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    enabled: viewer.seekable
+                    onClicked: viewer.seek(viewer.position - 5000)
+                }
+                Button {
+                    implicitWidth: 44
+                    implicitHeight: 30
+                    hoverEnabled: true
+                    focusPolicy: Qt.NoFocus
+                    enabled: viewer.ready
+                    opacity: enabled ? 1.0 : 0.45
+                    Accessible.name: viewer.playing ? "Tạm dừng" : "Phát"
+                    background: Rectangle {
+                        radius: 15
+                        color: parent.down ? Theme.accentPressed : parent.hovered ? Theme.accentHover : Theme.accent
+                    }
+                    contentItem: Label {
+                        text: viewer.playing ? "Ⅱ" : "▶"
+                        color: "white"
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: viewer.toggle()
+                }
+                StudioButton {
+                    implicitWidth: 42
+                    implicitHeight: 28
+                    text: "+5s"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    enabled: viewer.seekable
+                    onClicked: viewer.seek(viewer.position + 5000)
+                }
+
+                Item { Layout.fillWidth: true }
+
+                StudioButton {
+                    implicitWidth: 66
+                    implicitHeight: 28
+                    text: sound.muted ? "Bật âm" : "Tắt âm"
+                    checked: sound.muted
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    onClicked: sound.muted = !sound.muted
+                }
+                TrackSlider {
+                    id: volumeSlider
+                    Layout.preferredWidth: viewer.width < 500 ? 50 : 80
+                    Layout.minimumWidth: 36
+                    focusPolicy: Qt.NoFocus
+                    value: 0.7
+                    onMoved: sound.muted = false
+                }
             }
         }
     }
 }
-

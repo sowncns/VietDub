@@ -6,30 +6,46 @@ import CapCap
 Button {
     id: pro
     required property var license
-    implicitWidth: 38
+    implicitWidth: license.active ? 54 : 36
     implicitHeight: 34
     hoverEnabled: true
     Accessible.name: license.active ? "PRO · Giấy phép và cập nhật" : "Nâng cấp PRO và kiểm tra cập nhật"
     ToolTip.visible: hovered
+    ToolTip.delay: 400
     ToolTip.text: Accessible.name
     onClicked: license.show()
+
     background: Rectangle {
-        radius: 8
-        color: pro.down ? "#604423" : pro.hovered ? "#493925" : "#342d27"
-        border.color: pro.visualFocus ? Theme.accent : "#665134"
+        radius: 7
+        color: pro.down ? Theme.warningSoft : pro.hovered ? Theme.panelHover : Theme.panelRaised
+        border.width: 1
+        border.color: pro.visualFocus ? Theme.accent : pro.license.active ? "#6b5327" : (pro.hovered ? Theme.borderStrong : Theme.border)
     }
+
     contentItem: Item {
-        Shape {
+        Row {
             anchors.centerIn: parent
-            width: 24
-            height: 24
-            ShapePath {
-                strokeWidth: 1.6
-                strokeColor: "#ffcf70"
-                joinStyle: ShapePath.RoundJoin
-                capStyle: ShapePath.RoundCap
-                fillColor: pro.license.active ? "#f5b746" : "transparent"
-                PathSvg { path: "M3 7 L8 11 L12 4 L16 11 L21 7 L19 16 H5 Z M6 19 H18" }
+            spacing: 4
+            Shape {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 20
+                height: 20
+                ShapePath {
+                    strokeWidth: 1.5
+                    strokeColor: "#f0be59"
+                    joinStyle: ShapePath.RoundJoin
+                    capStyle: ShapePath.RoundCap
+                    fillColor: pro.license.active ? "#e6ab39" : "transparent"
+                    PathSvg { path: "M2.5 6 L6.5 9.5 L10 3.5 L13.5 9.5 L17.5 6 L16 13.5 H4 Z M5 16 H15" }
+                }
+            }
+            Label {
+                visible: pro.license.active
+                anchors.verticalCenter: parent.verticalCenter
+                text: "PRO"
+                font.pixelSize: 10
+                font.bold: true
+                color: "#f5ca73"
             }
         }
     }

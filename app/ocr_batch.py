@@ -1,6 +1,8 @@
 """Bounded frame read-ahead and per-scan calibration for RapidOCR."""
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby, islice
+import json
 import math
 import os
 import time
@@ -18,7 +20,10 @@ def chunk_capacity(side, fps):
         ram = min(ram, int(os.getenv("STUDIO_OCR_RAM_MB", "4096")))
     # Allow for simultaneous detector tensors and a full 10s of BGR crops.
     cost = 288 if side <= 224 else 640 if side <= 416 else 1536
-    return max(1, min(40, (free-1024)//cost, (ram-512)//(64+math.ceil(30*fps))))
+    ram = min(ram, int(os.getenv("STUDIO_OCR_ROOM_MB", ram)))
+    # A 4 GiB display GPU shares its workspace with Windows and the decoder.
+    ceiling = 2 if gpu[2] <= 4096 else 40
+    return max(1, min(ceiling, (free-1024)//cost, (ram-512)//(64+math.ceil(30*fps))))
 
 
 def parallel_chunks(samples, start, recognize, limit, report, cancel, automatic):
@@ -80,6 +85,7 @@ def capacity(side):
     if os.getenv("STUDIO_PERFORMANCE_MODE") == "4":
         ram_mb = min(ram_mb, int(os.getenv("STUDIO_OCR_RAM_MB", "4096")))
         free_mb = min(free_mb, int(os.getenv("STUDIO_OCR_VRAM_MB", "4096")))
+    ram_mb = min(ram_mb, int(os.getenv("STUDIO_OCR_ROOM_MB", ram_mb)))
     return batch_limit(free_mb, gpu[2], ram_mb, side)
 
 
@@ -192,3 +198,115 @@ def calibrated_frames(samples, limit, single, batch, report, budget):
         ready = iter(results) if results is not None else None
         for t, kind, crop in group:
             yield t, kind, crop, next(ready) if ready is not None and crop is not None else None
+
+
+class CropCheckpoint:
+    """Cache CPU inference only. Replay the gate and timeline in source order."""
+
+    def __init__(self, cache, infer, lines):
+        self.cache, self.infer, self.lines = cache, infer, lines
+        self.global_dir = cache.parent / "frame_cache"
+        self.window = self.path = None
+        self.entries = {}
+        self.recent = OrderedDict()
+        self.dirty = False
+
+    def advance(self, timestamp):
+        import hashlib
+        import json
+
+        window = math.floor(timestamp / 10)
+        if self.window == window:
+            return
+        self.flush()
+        self.window = window
+        label = f"crop-v1:{self.cache.stem}:{window}"
+        self.path = self.cache.with_name(hashlib.sha256(label.encode()).hexdigest() + ".json")
+        self.entries = {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf8"))
+            if isinstance(data, dict):
+                self.entries = data
+        except (OSError, ValueError):
+            pass
+
+    def flush(self):
+        import json
+        import uuid
+        from contextlib import suppress
+
+        if not self.dirty:
+            return
+        self.dirty = False
+        pending = self.path.with_suffix("." + uuid.uuid4().hex + ".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            pending.write_text(json.dumps(self.entries, ensure_ascii=False, default=float), encoding="utf8")
+            pending.replace(self.path)
+        except (OSError, TypeError, ValueError):
+            with suppress(OSError):
+                pending.unlink()
+
+    def __call__(self, engine, crop, **kwargs):
+        import hashlib
+
+        digest = hashlib.sha256(str(("frame-v2", getattr(engine, "_studio_pack", None), crop.shape,
+                                     kwargs["detector_size"], kwargs["language"])).encode())
+        digest.update(crop if crop.flags.c_contiguous else crop.tobytes())
+        key = digest.hexdigest()
+        # Keep metadata only. Never retain full images between ten-second windows.
+        room = int(os.getenv("STUDIO_OCR_ROOM_MB", "1024"))
+        limit = min(8192, max(0, room - 256) * 2)
+        while len(self.recent) > limit:
+            self.recent.popitem(last=False)
+        if key in self.entries or key in self.recent:
+            try:
+                if key in self.recent:
+                    self.recent.move_to_end(key)
+                    text, regions, scores = self.recent[key]
+                else:
+                    text, regions, scores = self.entries[key]
+                if (isinstance(text, list) and isinstance(scores, list) and len(text) == len(scores)
+                        and all(isinstance(t, str) for t in text)
+                        and all(x is None or isinstance(x, (int, float)) for x in scores)
+                        and all(isinstance(r, list) and len(r) == 5 and isinstance(r[0], str)
+                                and all(isinstance(v, (int, float)) for v in r[1:]) for r in regions)):
+                    lines = self.lines()
+                    lines.extend(text)
+                    lines.regions = [tuple(r) for r in regions]
+                    return lines, scores
+            except (TypeError, ValueError):
+                pass
+        # Share OCR results between episodes or videos from the same studio.
+        # The image bytes and all inference settings are part of the key, so a
+        # different subtitle crop, model, language, or detector size cannot
+        # reuse an incompatible result.
+        global_path = self.global_dir / f"{key}.json"
+        if int(os.getenv("STUDIO_OCR_ROOM_MB", "1024")) > 0:
+            try:
+                payload = json.loads(global_path.read_text(encoding="utf8"))
+                text, regions, scores = payload
+                if (isinstance(text, list) and isinstance(scores, list)
+                        and len(text) == len(scores)
+                        and all(isinstance(item, str) for item in text)):
+                    lines = self.lines()
+                    lines.extend(text)
+                    lines.regions = [tuple(item) for item in regions]
+                    self.recent[key] = payload
+                    return lines, scores
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
+        lines, scores = self.infer(engine, crop, **kwargs)
+        self.entries[key] = [list(lines), [list(r) for r in getattr(lines, "regions", ())], list(scores)]
+        if limit:
+            self.recent[key] = self.entries[key]
+        if int(os.getenv("STUDIO_OCR_ROOM_MB", "1024")) > 0:
+            try:
+                self.global_dir.mkdir(parents=True, exist_ok=True)
+                temporary = global_path.with_suffix(f".{os.getpid()}.tmp")
+                temporary.write_text(json.dumps(self.entries[key], ensure_ascii=False), encoding="utf8")
+                temporary.replace(global_path)
+            except (OSError, TypeError, ValueError):
+                pass
+        self.dirty = True
+        return lines, scores

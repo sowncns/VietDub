@@ -198,6 +198,15 @@ void Projects::run(QString task, QVariantMap options, QUrl input) {
     job["performance"] = performance;
     job["task"] = task;
     job["options"] = options;
+    // Only the Qt parent owns the directory. Each worker still has its own result file.
+    const auto runId = options.value("runId").toString();
+    if (options.value("automaticPipeline").toBool() && !runId.isEmpty()) {
+        if (!pipelineDir || pipelineRun != runId) {
+            pipelineRun = runId;
+            pipelineDir = QSharedPointer<QTemporaryDir>::create();
+        }
+        if (pipelineDir->isValid()) job["pipelineDir"] = pipelineDir->path();
+    }
     job["input"] = input.toLocalFile();
     if (!globalTask) job["project"] = current["file"].toUrl().toLocalFile();
     auto folder = QSharedPointer<QTemporaryDir>::create();

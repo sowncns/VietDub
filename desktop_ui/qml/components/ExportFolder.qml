@@ -9,36 +9,43 @@ RowLayout {
     required property var jobs
     Layout.fillWidth: true
     enabled: !jobs.running
+    spacing: 8
+
     Files.FolderDialog {
         id: picker
         title: "Chọn thư mục lưu video"
         onAccepted: row.jobs.exportFolder = selectedFolder.toString()
     }
-    Button {
-        text: "Chọn thư mục"
-        implicitHeight: 34
-        background: Rectangle {
-            radius: 7
-            color: parent.down ? Theme.accentSoft : parent.hovered ? Theme.border : Theme.panelRaised
-            border.color: Theme.border
-        }
+    StudioButton {
+        text: "Chọn thư mục…"
         onClicked: {
             if (row.jobs.exportFolder) picker.currentFolder = row.jobs.exportFolder
             picker.open()
         }
     }
-    Label {
+    Rectangle {
         Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        elide: Text.ElideMiddle
-        textFormat: Text.PlainText
-        text: row.jobs.exportFolder ? decodeURIComponent(row.jobs.exportFolder.replace(/^file:\/\/(\/([A-Za-z]:))?/, "$2")) : "output/Studio"
-        color: Theme.muted
-        HoverHandler { id: hover }
-        ToolTip.visible: hover.hovered
-        ToolTip.text: text
+        Layout.minimumWidth: 60
+        implicitHeight: Theme.controlHeight
+        radius: 7
+        color: Theme.surface
+        border.color: Theme.borderSubtle
+        Label {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideMiddle
+            textFormat: Text.PlainText
+            text: row.jobs.exportFolder ? decodeURIComponent(row.jobs.exportFolder.replace(/^file:\/\/(\/([A-Za-z]:))?/, "$2")) : "output/Studio"
+            color: row.jobs.exportFolder ? Theme.text : Theme.muted
+            font.pixelSize: 12
+            HoverHandler { id: hover }
+            ToolTip.visible: hover.hovered
+            ToolTip.text: text
+        }
     }
-    Button {
+    StudioButton {
         visible: !!row.jobs.exportFolder
         text: "Mặc định"
         flat: true

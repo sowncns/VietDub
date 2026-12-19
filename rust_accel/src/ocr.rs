@@ -2,6 +2,8 @@ use numpy::{IntoPyArray, PyArray1};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use std::thread::{self, JoinHandle};
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OcrFrames>()?;
@@ -46,14 +48,20 @@ fn ocr_crop_box(
 #[pyclass]
 struct OcrFrames {
     child: Option<Child>,
-    size: usize,
+    frames: Option<Mutex<mpsc::Receiver<io::Result<Vec<u8>>>>>,
+    reader: Option<JoinHandle<()>>,
 }
 impl OcrFrames {
     fn stop(&mut self) {
+        // Disconnect first: the producer may be waiting on a full queue.
+        self.frames.take();
         if let Some(mut proc) = self.child.take() {
             drop(proc.stdout.take());
             let _ = proc.kill();
             let _ = proc.wait();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
         }
     }
 }
@@ -65,11 +73,12 @@ impl Drop for OcrFrames {
 #[pymethods]
 impl OcrFrames {
     #[new]
-    fn new(py: Python<'_>, args: Vec<String>, size: usize) -> PyResult<Self> {
+    #[pyo3(signature = (args, size, depth=1))]
+    fn new(py: Python<'_>, args: Vec<String>, size: usize, depth: usize) -> PyResult<Self> {
         if args.is_empty() || size == 0 || size > 512 * 1024 * 1024 {
             return Err(PyValueError::new_err("invalid OCR frame"));
         }
-        let child = py.detach(move || {
+        let mut child = py.detach(move || {
             let mut cmd = Command::new(&args[0]);
             #[cfg(windows)]
             {
@@ -82,24 +91,47 @@ impl OcrFrames {
                 .stderr(Stdio::null())
                 .spawn()
         })?;
+        let mut pipe = child.stdout.take().expect("piped FFmpeg stdout");
+        let capacity = depth.min(16).min((64 * 1024 * 1024) / size);
+        let (tx, rx) = mpsc::sync_channel(capacity);
+        let reader = thread::Builder::new()
+            .name("ocr-decode".into())
+            .spawn(move || loop {
+                let mut data = vec![0u8; size];
+                match pipe.read_exact(&mut data) {
+                    Ok(()) => {
+                        if tx.send(Ok(data)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        if e.kind() != io::ErrorKind::UnexpectedEof {
+                            let _ = tx.send(Err(e));
+                        }
+                        break;
+                    }
+                }
+            });
+        let reader = match reader {
+            Ok(handle) => handle,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err.into());
+            }
+        };
         Ok(Self {
             child: Some(child),
-            size,
+            frames: Some(Mutex::new(rx)),
+            reader: Some(reader),
         })
     }
     fn read<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray1<u8>>>> {
-        let Some(pipe) = self.child.as_mut().and_then(|c| c.stdout.as_mut()) else {
+        let Some(rx) = self.frames.as_mut() else {
             return Ok(None);
         };
-        let size = self.size;
-        let frame = py.detach(move || -> io::Result<_> {
-            let mut data = vec![0u8; size];
-            match pipe.read_exact(&mut data) {
-                Ok(()) => Ok(Some(data)),
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-                Err(e) => Err(e),
-            }
-        })?;
+        let rx = rx.get_mut().expect("exclusive frame receiver");
+        let frame = py.detach(move || rx.recv().ok().transpose())?;
         Ok(frame.map(|v| v.into_pyarray(py)))
     }
     fn close(&mut self, py: Python<'_>) {

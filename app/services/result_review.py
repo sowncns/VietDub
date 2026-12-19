@@ -326,12 +326,10 @@ def _load_or_detect_vad_segments(root: Path, audio_path: str, *, canceled=lambda
         except ImportError:
             import vad_processor
 
-        samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
-        if getattr(samples, "ndim", 1) > 1:
-            samples = samples.mean(axis=1)
-        if sr != 16000 or len(samples) == 0 or canceled():
-            return []
-        segments = vad_processor.get_speech_segments(samples, sr=16000)
+        with sf.SoundFile(audio_path) as source:
+            if source.samplerate != 16000 or not len(source) or canceled():
+                return []
+            segments = vad_processor.get_speech_segments(vad_processor.WaveSlices(source), sr=16000)
         if not isinstance(segments, list):
             return []
         if cache_path is not None:

@@ -102,3 +102,31 @@ def test_monitor_pressure_and_cleanup(tmp_path, monkeypatch):
         monitor.finish()
     assert not monitor.thread.is_alive()
     assert monitor.peak > 0
+
+
+def test_cpu_auto_limits_and_manual_modes():
+    auto = plan({}, 16000, None)
+    assert not auto["parallel"] and auto["batch"] == 2
+    assert auto["threads"] <= 6 and auto["buffer"] == 64
+    assert plan({}, 3000, None)["buffer"] == 32
+    assert plan({"mode": 3}, 16000, None)["parallel"]
+    assert plan({}, 16000, (0, 100, 8192))["parallel"]
+
+
+def test_streamed_rms_matches_stereo_across_blocks(tmp_path):
+    from services.hybrid_transcript import _window_rms
+    from vad_processor import WaveSlices
+
+    step = 480
+    path = tmp_path / "stereo.wav"
+    samples = np.random.default_rng(9).uniform(-1, 1, (step * 513 + 23, 2)).astype("float32")
+    sf.write(path, samples, 16000, subtype="FLOAT")
+    with sf.SoundFile(path) as source:
+        source.seek(10)
+        actual = _window_rms(source, len(source) - 10, step)
+        assert source.tell() == 10 + 513 * step
+        np.testing.assert_array_equal(WaveSlices(source)[3:90], samples[3:90].mean(axis=1))
+        np.testing.assert_array_equal(WaveSlices(source, first_channel=True)[3:90], samples[3:90, 0])
+    mono = samples[10:10 + step * 513].mean(axis=1)
+    expected = np.sqrt(np.mean(mono.reshape(-1, step) ** 2, axis=1))
+    np.testing.assert_array_equal(actual, expected)

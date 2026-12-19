@@ -3,11 +3,30 @@ import os
 import re
 import time
 import wave
-from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, FIRST_COMPLETED, wait
 from threading import Event, Lock
 
 from services import EngineRuntime, ProjectService
 from translation import render_prompt
+
+
+def _bounded_synthesis(executor, run, items, workers, pending, stopped):
+    """Keep at most one running and one queued job per synthesis worker."""
+    source = iter(items)
+    while True:
+        while len(pending) < 2 * workers and not stopped():
+            try:
+                item = next(source)
+            except StopIteration:
+                break
+            pending[executor.submit(run, item)] = item
+        if not pending:
+            return
+        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        for future in done:
+            yield future
+            del pending[future]
+
 
 def _resolve_voice_preview_utils():
     try:
@@ -1692,7 +1711,7 @@ class VoiceWorkflow:
 
         def _retain_completed_audio(job):
             # A cancellation can arrive after the provider has saved its audio
-            # but before as_completed delivers the result to the coordinator.
+            # but before the scheduler delivers the result to the coordinator.
             completed_path = str(job.get("work_wav_path") or job["wav_path"])
             if not is_valid_non_silent_wav(completed_path):
                 return
@@ -1744,12 +1763,11 @@ class VoiceWorkflow:
                 return batch_items
 
             with ThreadPoolExecutor(max_workers=batch_workers) as executor:
-                future_map = {
-                    executor.submit(_run_batch, b): b
-                    for b in batches
-                }
+                future_map = {}
                 completed_segments = 0
-                for future in as_completed(future_map):
+                for future in _bounded_synthesis(
+                    executor, _run_batch, batches, batch_workers, future_map, _is_stopped
+                ):
                     if _is_stopped():
                         executor.shutdown(wait=True, cancel_futures=True)
                         for batch in future_map.values():
@@ -1794,12 +1812,11 @@ class VoiceWorkflow:
                         print(f"[Voice Workflow] {msg}")
         else:
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
-                future_map = {
-                    executor.submit(_run_synthesis_job, job): job
-                    for job in pending_jobs
-                }
+                future_map = {}
                 completed_count = 0
-                for future in as_completed(future_map):
+                for future in _bounded_synthesis(
+                    executor, _run_synthesis_job, pending_jobs, worker_count, future_map, _is_stopped
+                ):
                     if _is_stopped():
                         executor.shutdown(wait=True, cancel_futures=True)
                         for completed_future, completed_job in future_map.items():

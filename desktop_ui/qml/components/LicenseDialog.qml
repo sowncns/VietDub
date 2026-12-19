@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import CapCap
 
-Dialog {
+StudioDialog {
     id: box
     objectName: "licenseDialog"
     required property var host
@@ -14,6 +14,7 @@ Dialog {
     property string nextVersion: ""
     property string checksum: ""
     property var available: null
+
     function showUpdate() {
         if (!available || waiting) return
         nextVersion = available.nextVersion
@@ -22,13 +23,15 @@ Dialog {
         download = available.download
         open()
     }
+
     anchors.centerIn: parent
     modal: true
     focus: true
     z: 1000
-    width: Math.min(480, host.width-40)
-    title: "VietDub Studio · Giấy phép và cập nhật"
+    width: Math.min(490, host.width - 40)
+    title: "Giấy phép PRO & Cập nhật"
     closePolicy: waiting ? Popup.NoAutoClose : Popup.CloseOnEscape
+
     function request(task) {
         if (waiting || !host.store || host.store.busy || host.jobs.running || host.resources.running) {
             message = "Vui lòng đợi tác vụ hiện tại hoàn tất."
@@ -44,6 +47,7 @@ Dialog {
     function show() { open(); request("license_status") }
     function prompt(text) { active = false; message = text; download = ""; open(); code.forceActiveFocus() }
     onClosed: code.clear()
+
     Connections {
         target: box.host.store
         ignoreUnknownSignals: true
@@ -62,37 +66,70 @@ Dialog {
             box.checksum = data.sha256 || ""
         }
     }
+
     contentItem: ColumnLayout {
         spacing: 12
-        Label { text: box.download ? "Cập nhật VietDub" : box.active ? "VietDub PRO" : "Kích hoạt xuất video"; color: box.active ? Theme.success : Theme.text; font.bold: true; font.pixelSize: 19 }
-        Label { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: box.message; color: Theme.muted }
-        TextField {
-            id: code
-            objectName: "licenseKey"
-            Layout.fillWidth: true
-            placeholderText: "VDUB-…"
-            echoMode: TextInput.Password
-            enabled: !box.waiting
-            onAccepted: if (text.trim()) box.request("license_activate")
+
+        SectionCard {
+            title: box.download ? "Bản cập nhật mới" : (box.active ? "Đã kích hoạt VietDub PRO" : "Kích hoạt mã giấy phép PRO")
+            Label {
+                visible: !!box.message
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: box.message
+                color: box.active ? Theme.success : Theme.textSecondary
+            }
+            StudioField {
+                id: code
+                objectName: "licenseKey"
+                Layout.fillWidth: true
+                placeholderText: "Nhập khóa kích hoạt (VDUB-…)"
+                echoMode: TextInput.Password
+                enabled: !box.waiting
+                onAccepted: if (text.trim()) box.request("license_activate")
+            }
+            RowLayout {
+                spacing: 8
+                StudioButton {
+                    text: "Kích hoạt"
+                    highlighted: true
+                    enabled: !!code.text.trim() && !box.waiting
+                    onClicked: box.request("license_activate")
+                }
+                StudioButton {
+                    text: "Kiểm tra trạng thái"
+                    enabled: !box.waiting
+                    onClicked: box.request("license_status")
+                }
+            }
         }
-        RowLayout {
-            Button { text: "Kích hoạt"; highlighted: true; enabled: !!code.text.trim() && !box.waiting; onClicked: box.request("license_activate") }
-            Button { text: "Kiểm tra key"; enabled: !box.waiting; onClicked: box.request("license_status") }
-        }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
-        Label { visible: !!box.download; Layout.fillWidth: true; text: "SHA-256  " + box.checksum; wrapMode: Text.WrapAnywhere }
-        Button {
+
+        SectionCard {
             visible: !!box.download
-            Layout.fillWidth: true
-            highlighted: true
-            text: "Cập nhật " + box.nextVersion + (Qt.platform.os === "windows" ? " (.exe)" : " (.deb)") + " và mở lại"
-            onClicked: box.request("license_install")
+            title: "Sẵn sàng cài đặt phiên bản " + box.nextVersion
+            Label {
+                Layout.fillWidth: true
+                text: "SHA-256: " + box.checksum
+                font.family: "Consolas"
+                font.pixelSize: 11
+                color: Theme.muted
+                wrapMode: Text.WrapAnywhere
+            }
+            StudioButton {
+                Layout.fillWidth: true
+                highlighted: true
+                text: "Cập nhật " + box.nextVersion + (Qt.platform.os === "windows" ? " (.exe)" : " (.deb)") + " và mở lại"
+                onClicked: box.request("license_install")
+            }
         }
+
         RowLayout {
-            Button { text: "Kiểm tra cập nhật"; enabled: !box.waiting; onClicked: box.request("license_update") }
-            Button { visible: !!box.download; text: "Mở trang tải"; onClicked: Qt.openUrlExternally(box.download) }
+            spacing: 8
+            StudioButton { text: "Kiểm tra cập nhật"; enabled: !box.waiting; onClicked: box.request("license_update") }
+            StudioButton { visible: !!box.download; text: "Mở trang tải"; onClicked: Qt.openUrlExternally(box.download) }
             Item { Layout.fillWidth: true }
-            Button { text: "Đóng"; enabled: !box.waiting; onClicked: box.close() }
+            StudioButton { text: "Đóng"; enabled: !box.waiting; onClicked: box.close() }
         }
     }
 }

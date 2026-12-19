@@ -17,7 +17,8 @@ onnxruntime-gpu==1.24.4; python_version >= "3.14"
 scipy
 openai
 librosa
-rapidocr
+rapidocr>=3.10.0
+openvino>=2026.0; platform_machine == "AMD64" or platform_machine == "x86_64"
 opencv-python-headless
 sherpa-onnx
 onnx>=1.17,<2

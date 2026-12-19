@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import QtMultimedia
 import CapCap
 
-Dialog {
+StudioDialog {
     id: picker
     objectName: "ocrAreaDialog"
     required property var host
@@ -13,26 +13,30 @@ Dialog {
     anchors.centerIn: parent
     modal: true
     focus: true
-    width: Math.min(980,host.width-40)
-    height: Math.min(720,host.height-40)
-    title: "Chọn vùng OCR trên video gốc"
-    property rect area: Qt.rect(0,0.75,1,0.25)
+    width: Math.min(980, host.width - 40)
+    height: Math.min(720, host.height - 40)
+    title: "Khoanh vùng quét chữ (OCR) trên video"
+
+    property rect area: Qt.rect(0, 0.75, 1, 0.25)
     property string failure: ""
+
     onAboutToShow: {
         host.playerView.pause()
         failure = ""
         const r = host.workspace.ocrRect
-        area = r?.length === 4 ? Qt.rect(...r) : Qt.rect(0,0.75,1,0.25)
+        area = r?.length === 4 ? Qt.rect(...r) : Qt.rect(0, 0.75, 1, 0.25)
         loadingFrame = true
         player.source = host.project.sourceUrl
     }
     onClosed: player.source = ""
+
     function saveArea() {
-        const ws = Object.assign({},host.workspace,{ocrRect:[area.x,area.y,area.width,area.height],ocrRegion:"custom"})
+        const ws = Object.assign({}, host.workspace, {ocrRect: [area.x, area.y, area.width, area.height], ocrRegion: "custom"})
         if (!host.store.saveContext(ws)) { failure = "Không lưu được vùng OCR."; return }
         host.workspace = ws
         close()
     }
+
     MediaPlayer {
         id: player
         videoOutput: video
@@ -43,34 +47,48 @@ Dialog {
             position = Math.max(0, v.clip ? v.clip.start + v.position - v.clip.offset : 0)
         }
     }
+
     contentItem: ColumnLayout {
         spacing: 10
-        Label { text: "Kéo để khoanh vùng chữ. Kéo bên trong để di chuyển hoặc kéo góc để đổi kích thước."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Label {
+            text: "Kéo chuột để khoanh vùng phụ đề gốc. Kéo bên trong khung để di chuyển hoặc kéo 4 góc để chỉnh kích thước."
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+        }
         Rectangle {
-            color: "#090b11"
+            color: "#07090e"
+            radius: 8
+            border.color: Theme.borderSubtle
             Layout.fillWidth: true
             Layout.fillHeight: true
+            clip: true
+
             VideoOutput { id: video; anchors.fill: parent }
+
             Item {
                 id: frame
                 x: video.contentRect.x; y: video.contentRect.y
                 width: video.contentRect.width; height: video.contentRect.height
                 clip: true
+
                 Rectangle {
                     id: box
-                    x: picker.area.x*frame.width; y: picker.area.y*frame.height
-                    width: picker.area.width*frame.width; height: picker.area.height*frame.height
-                    color: "#195ecbff"
-                    border.color: "#62dcff"; border.width: 2
+                    x: picker.area.x * frame.width; y: picker.area.y * frame.height
+                    width: picker.area.width * frame.width; height: picker.area.height * frame.height
+                    color: "#224c8dff"
+                    border.color: "#72c2ff"; border.width: 2
                     Repeater {
                         model: 4
                         Rectangle {
-                            x: (index%2 ? box.width : 0)-5
-                            y: (index>1 ? box.height : 0)-5
+                            x: (index % 2 ? box.width : 0) - 5
+                            y: (index > 1 ? box.height : 0) - 5
                             width: 10; height: 10; radius: 3; color: "white"
+                            border.color: Theme.accent
                         }
                     }
                 }
+
                 MouseArea {
                     id: drag
                     objectName: "ocrAreaCanvas"
@@ -109,14 +127,16 @@ Dialog {
             }
         }
         RowLayout {
-            Label { text: picker.host.playerView.clock(player.position) }
-            Slider { Layout.fillWidth: true; from: 0; to: Math.max(1,player.duration-1); value: player.position; onMoved: player.position = Math.round(value) }
-            Label { text: Math.round(picker.area.width*100)+"% × "+Math.round(picker.area.height*100)+"%" }
+            spacing: 10
+            Label { text: picker.host.playerView.clock(player.position); font.family: "Consolas"; color: "#8eb8ff" }
+            StudioSlider { Layout.fillWidth: true; from: 0; to: Math.max(1, player.duration - 1); value: player.position; onMoved: player.position = Math.round(value) }
+            Label { text: Math.round(picker.area.width*100) + "% × " + Math.round(picker.area.height*100) + "%"; font.family: "Consolas"; color: Theme.textSecondary }
         }
         RowLayout {
-            Label { Layout.fillWidth: true; elide: Text.ElideRight; text: picker.failure || player.errorString || "Shift + kéo để vẽ lại trong vùng đã chọn."; color: Theme.muted }
-            Button { text: "Hủy"; onClicked: picker.close() }
-            Button { text: "Dùng vùng này"; highlighted: true; enabled: !player.error && frame.width>0 && player.duration>0; onClicked: picker.saveArea() }
+            spacing: 8
+            Label { Layout.fillWidth: true; elide: Text.ElideRight; text: picker.failure || player.errorString || "Giữ Shift + kéo chuột để vẽ lại khung mới đè lên vùng hiện tại."; color: Theme.muted; font.pixelSize: 12 }
+            StudioButton { text: "Hủy"; onClicked: picker.close() }
+            StudioButton { text: "Lưu vùng quét này"; highlighted: true; enabled: !player.error && frame.width>0 && player.duration>0; onClicked: picker.saveArea() }
         }
     }
 }

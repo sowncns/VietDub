@@ -178,6 +178,26 @@ def _speech_rms_threshold(rms_values: Any) -> float:
     return max(0.012, min(0.06, noise_floor * 2.2))
 
 
+def _window_rms(source, count, step):
+    """Keep only one RMS value per frame, including for long merged spans."""
+    import numpy as np
+
+    rms = np.empty(count // step, dtype=np.float32)
+    pos = 0
+    while pos < len(rms):
+        frames = min(256, len(rms) - pos)
+        samples = source.read(frames * step, dtype="float32")
+        if samples.ndim > 1:
+            samples = samples.mean(axis=1)
+        n = len(samples) // step
+        if not n:
+            break
+        block = samples[:n * step].reshape(n, step)
+        rms[pos:pos + n] = np.sqrt(np.mean(block ** 2, axis=1))
+        pos += n
+    return rms[:pos]
+
+
 def _extract_audio_speech_intervals(
     audio_path: str,
     frame_ms: int = 30,
@@ -189,19 +209,12 @@ def _extract_audio_speech_intervals(
         import numpy as np
         import soundfile as sf
 
-        samples, sr = sf.read(audio_path, dtype="float32", always_2d=False)
-        if getattr(samples, "ndim", 1) > 1:
-            samples = samples.mean(axis=1)
-        if not sr or sr <= 0 or len(samples) == 0:
+        with sf.SoundFile(audio_path) as source:
+            sr = source.samplerate
+            step = max(1, int(sr * frame_ms / 1000))
+            rms = _window_rms(source, len(source), step)
+        if not len(rms):
             return []
-
-        step = max(1, int(sr * frame_ms / 1000))
-        n_frames = len(samples) // step
-        if n_frames == 0:
-            return []
-
-        frames = samples[: n_frames * step].reshape(n_frames, step)
-        rms = np.sqrt(np.mean(frames ** 2, axis=1))
         thresh = _speech_rms_threshold(rms)
         active = rms >= thresh
 
@@ -276,14 +289,9 @@ def _extract_audio_speech_intervals_for_spans(
                     if end_frame <= start_frame:
                         continue
                     f.seek(start_frame)
-                    samples = f.read(end_frame - start_frame, dtype="float32", always_2d=False)
-                    if getattr(samples, "ndim", 1) > 1:
-                        samples = samples.mean(axis=1)
-                    n_frames = len(samples) // step
-                    if n_frames == 0:
+                    rms = _window_rms(f, end_frame - start_frame, step)
+                    if not len(rms):
                         continue
-                    frames = samples[: n_frames * step].reshape(n_frames, step)
-                    rms = np.sqrt(np.mean(frames ** 2, axis=1))
                     active = rms >= thresh
                     raw_spans.extend(
                         _active_runs_to_spans(active, step, sr, base_t=start_frame / sr)

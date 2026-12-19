@@ -485,17 +485,39 @@ def _configure_ocr_sessions(engine, variant):
           f"detection={detector.get_providers()[0]}, recognition={recognizer.get_providers()[0]})")
 
 
-def _load_ocr_engine(backend: str = "", lang: str = ""):
+def _openvino_engine(params, threads):
+    from rapidocr import RapidOCR, EngineType
+    engine = RapidOCR(params={
+        **params,
+        "Global.use_cls": False,
+        "Det.engine_type": EngineType.OPENVINO,
+        "Rec.engine_type": EngineType.OPENVINO,
+        "EngineConfig.openvino.inference_num_threads": threads,
+        "EngineConfig.openvino.num_streams": 1,
+        "EngineConfig.openvino.performance_hint": "LATENCY",
+    })
+    engine._load_det_model()
+    engine._load_rec_model()
+    engine(np.zeros((48, 320, 3), dtype=np.uint8), use_cls=False, use_det=True, use_rec=True)
+    engine._studio_openvino = True
+    return engine
+
+
+def _load_ocr_engine(backend: str = "", lang: str = "", *, retry_pack=None, cpu_only=False):
     global _OCR_ENGINE
     backend = str(backend or os.getenv("OCR_BACKEND", "rapidocr") or "rapidocr").strip().lower()
     if backend in ("winocr", "windows", "windows_ocr"):
         return WindowsMediaOcrEngine(lang=lang or os.getenv("OCR_LANGUAGE", ""))
 
     with _get_lock():
-        if _OCR_ENGINE is not None:
+        from ocr_quality import default_ocr_pack
+        from runtime_paths import join_root
+        pack = retry_pack or os.getenv("OCR_MODEL_PACK") or default_ocr_pack(join_root())
+        runtime = os.getenv("OCR_RUNTIME", "auto")
+        key = (pack, runtime, os.getenv("CAPCAP_DEVICE"), os.getenv("STUDIO_THREADS"))
+        if not retry_pack and _OCR_ENGINE is not None and getattr(_OCR_ENGINE, "_studio_key", None) == key:
             return _OCR_ENGINE
 
-        from runtime_paths import join_root
         cuda_bin = join_root("bin", "cuda12_fw")
         if not os.path.isdir(cuda_bin):
             cuda_bin = join_root("bin", "cuda12_fw_new")
@@ -537,9 +559,17 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
             pass
         candidates = [path for path in candidates if path]
         models_dir = next((path for path in candidates if _ocr_model_variant(path)), "")
-        print(f"[OCR] Model directory: {models_dir or '<not found>'}")
+
 
         variant = _ocr_model_variant(models_dir) if models_dir else ""
+        if pack != "auto":
+            from ocr_quality import OCR_PACKS, ocr_pack_ready
+            if pack not in OCR_PACKS:
+                raise ValueError(f"Unknown OCR model: {pack}")
+            variant, files = OCR_PACKS[pack]
+            if not ocr_pack_ready(join_root(), pack):
+                raise RuntimeError(f"Hãy tải {variant} trong Tài nguyên trước khi quét OCR.")
+            models_dir = join_root("models", "rapidocr", "models")
         if not variant:
             raise RuntimeError(
                 "RapidOCR model files were not found. Install a complete PP-OCRv4 "
@@ -547,6 +577,7 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
                 f"Looked in: {', '.join(candidates) or 'rapidocr package directory'}"
             )
 
+        print(f"[OCR] Model directory: {models_dir}")
         from rapidocr import RapidOCR
         # Always pass the resolved directory explicitly.  RapidOCR otherwise
         # derives it from its installed-package path, which is unreliable in
@@ -562,6 +593,15 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
             "EngineConfig.onnxruntime.intra_op_num_threads": cpu_threads,
             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
         }
+        if pack != "auto":
+            from rapidocr import ModelType, OCRVersion
+            version = OCRVersion.PPOCRV5 if pack == "v5-mobile" else OCRVersion.PPOCRV6
+            model_type = ModelType(pack.split("-")[1])
+            base_params["Global.use_cls"] = False
+            for part, (name, _) in zip(("Det", "Rec"), files):
+                base_params[f"{part}.model_path"] = os.path.join(models_dir, name)
+                base_params[f"{part}.ocr_version"] = version
+                base_params[f"{part}.model_type"] = model_type
         if variant == "PP-OCRv4":
             # RapidOCR 3.x defaults to PP-OCRv6.  Select the Baidu PP-OCRv4 model
             # files explicitly so Chinese OCR uses the faster, tuned v4 kernel.
@@ -571,8 +611,15 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
                 "Rec.rec_keys_path": os.path.join(models_dir, "ppocr_keys_v1.txt"),
                 "Cls.model_path": os.path.join(models_dir, "ch_ppocr_mobile_v2.0_cls_mobile.onnx"),
             })
-        cuda_ready, cuda_reason = ((False, "CPU mode") if os.getenv("CAPCAP_DEVICE", "").lower() == "cpu"
-                                   else _onnx_cuda_provider_ready())
+        cpu_only = cpu_only or runtime == "openvino" or os.getenv("CAPCAP_DEVICE", "").lower() == "cpu"
+        cuda_ready, cuda_reason = (False, "CPU mode") if cpu_only else _onnx_cuda_provider_ready()
+        loaded = None
+        if not cuda_ready and runtime == "openvino":
+            try:
+                loaded = _openvino_engine(base_params, cpu_threads)
+                print(f"[OCR] OpenVINO CPU ({variant})")
+            except Exception as exc:
+                print(f"[OCR] OpenVINO unavailable, using ONNX Runtime: {exc}")
         if cuda_ready:
             try:
                 engine = RapidOCR(params={
@@ -587,23 +634,27 @@ def _load_ocr_engine(backend: str = "", lang: str = ""):
                 except Exception:
                     pass
                 _configure_ocr_sessions(engine, variant)
-                _OCR_ENGINE = engine
+                loaded = engine
             except Exception as exc:
                 # This covers a genuine RapidOCR initialization failure after
                 # the provider itself loaded successfully.
-                _OCR_ENGINE = RapidOCR(params=base_params)
                 print(f"[OCR] GPU session setup failed; using CPU ({variant}): {exc}")
-        else:
-            _OCR_ENGINE = RapidOCR(params=base_params)
+        if loaded is None:
+            loaded = RapidOCR(params=base_params)
             detail = f" ({cuda_reason})" if cuda_reason else ""
             print(f"[OCR] CUDA unavailable; using CPU OCR ({variant}){detail}")
-        try:
-            if getattr(_OCR_ENGINE, "text_det", None) is None:
-                _OCR_ENGINE(np.zeros((32, 128, 3), dtype=np.uint8), use_cls=False)
-        except Exception:
-            pass
-        _enable_reusable_detector_preprocess(_OCR_ENGINE)
-        return _OCR_ENGINE
+        if getattr(loaded, "text_det", None) is None:
+            load_detector = getattr(loaded, "_load_det_model", None)
+            if callable(load_detector):
+                load_detector()
+            else:
+                loaded(np.zeros((32, 128, 3), dtype=np.uint8), use_cls=False)
+        loaded._studio_pack = pack
+        loaded._studio_key = key
+        _enable_reusable_detector_preprocess(loaded)
+        if not retry_pack:
+            _OCR_ENGINE = loaded
+        return loaded
 
 
 def _open_video(video_path):
@@ -1362,13 +1413,108 @@ def _parallel_ocr(samples, engine, profiling, size, language, quality, smart,
         yield from rows
 
 
-def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None, smart=False, progress=None):
+class _RetryOCR:
+    """One lazy fallback set per scan, outside the primary engine cache."""
+    def __init__(self, engine, progress):
+        self.available = set(os.getenv("OCR_RETRY_PACKS", "").split(","))
+        self.loaded = {}
+        self.progress = progress
+        self.gpu = getattr(engine, "_studio_cuda_detector", False) is True
+        self.retries = self.replaced = 0
+
+    def report(self, message):
+        if self.progress:
+            self.progress(0, message, "")
+        else:
+            print("[OCR]", message)
+
+    @staticmethod
+    def score(result):
+        lines, scores = result
+        if not lines or len(scores) != len(lines):
+            return 0.0
+        return min(float(s or 0) for s in scores)
+
+    def read(self, crop, result, infer, stats, size, language):
+        room = int(os.getenv("STUDIO_OCR_ROOM_MB", "2048"))
+        if room < 128 and self.loaded:
+            self.loaded.clear()
+            self.available.clear()
+            self.report("OCR · Giải phóng model phụ vì RAM thấp")
+        if self.score(result) >= .92:
+            return result
+        # A cascade is a fallback for difficult frames. Running every larger
+        # model on the same frame makes a single OCR decision several times
+        # slower. Try one suitable fallback and only use Medium when the first
+        # fallback produced no usable text at all.
+        packs = ["v6-small", "v6-medium"]
+        if "v6-small" not in self.available or (room < 1024 and "v6-small" not in self.loaded):
+            packs[0] = "v5-mobile"
+        for pack in packs:
+            if pack not in self.available:
+                continue
+            if pack not in self.loaded:
+                needed = {"v5-mobile": 512, "v6-small": 1024, "v6-medium": 3072}[pack]
+                # Check again after loading a preceding model in this same frame.
+                from services.studio_memory import psutil, MB
+                if psutil:
+                    room = min(room, max(0, psutil.virtual_memory().available // MB - 1536))
+                if room < needed:
+                    continue
+                cpu = True
+                if self.gpu:
+                    from services.studio_memory import gpu_usage
+                    gpu = gpu_usage()
+                    cpu = not gpu or gpu[2] <= 4096 or gpu[2] - gpu[1] < needed + 1024
+                try:
+                    secondary = _load_ocr_engine(retry_pack=pack, cpu_only=cpu)
+                    self.loaded[pack] = secondary
+                    device = "CUDA" if getattr(secondary, "_studio_cuda_detector", False) else "CPU"
+                    self.report(f"OCR · Đọc lại bằng {pack} · {device}")
+                except Exception as exc:
+                    self.available.discard(pack)
+                    self.report(f"OCR · Bỏ qua {pack} ({type(exc).__name__})")
+                    continue
+            self.retries += 1
+            try:
+                candidate = infer(self.loaded[pack], crop, profiling=stats, detector_size=size,
+                                  language=language, return_scores=True)
+            except Exception as exc:
+                self.loaded.pop(pack, None)
+                self.available.discard(pack)
+                self.report(f"OCR · Dừng đọc lại bằng {pack} ({type(exc).__name__})")
+                continue
+            # Preserve existing lines if the retry found only part of the subtitle.
+            previous_score = self.score(result)
+            candidate_score = self.score(candidate)
+            if (len(candidate[0]) >= len(result[0]) and candidate_score >= .7
+                    and candidate_score > previous_score + .02):
+                result = candidate
+                self.replaced += 1
+            if self.score(result) >= .92:
+                break
+            # Once a fallback returned text, keep its result. Medium is only
+            # useful when the first fallback was empty or unusable.
+            if candidate[0] and candidate_score >= .7:
+                break
+        return result
+
+
+def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, language, *, quality=None, smart=False, progress=None, checkpoint=None):
     """Bound lookahead and deliver all frames, including skips, in source order."""
     if workers == 1:
         adaptive = (_AdaptiveOCR(engine, profiling, language)
                     if detector_size == DETECTOR_SIZES["adaptive"] and ocr_quality(quality) == "adaptive"
                     else None)
         anchor = None
+        retry = _RetryOCR(engine, progress) if os.getenv("OCR_CASCADE") == "1" else None
+        infer = ocr_frame
+        if checkpoint and not adaptive and getattr(engine, "_studio_cuda_detector", False) is not True:
+            from ocr_batch import CropCheckpoint
+            journal = CropCheckpoint(checkpoint, ocr_frame, _LocatedLines)
+            infer = journal
+        else:
+            journal = None
         tune = (not adaptive and detector_size and os.getenv("STUDIO_PERFORMANCE_MODE") in ("3", "4")
                 and getattr(engine, "_chunk_private", False) is not True
                 and os.getenv("OCR_AUTO_BATCH", "1") != "0"
@@ -1376,16 +1522,18 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
         frames = (_scan_inputs(samples, engine, profiling, detector_size, language, smart, progress)
                   if tune else ((*sample, None) for sample in samples))
         for timestamp, kind, crop, prepared in frames:
+            if journal is not None:
+                journal.advance(timestamp)
             result = None
             if kind in ("blank","empty_repeat"):
                 anchor = None
-            if crop is not None and anchor is not None and prepared is None:
+            if not retry and crop is not None and anchor is not None and prepared is None:
                 when, reference, lines = anchor
                 if 0 < timestamp-when < 2 and _stable_subtitle_boxes(
                         reference, cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), lines.regions):
                     # A quick pass over the entire crop catches additional lines.
                     # Reuse only on exact agreement. Keep the new box positions.
-                    check, scores = ocr_frame(engine,crop,profiling=profiling,
+                    check, scores = infer(engine,crop,profiling=profiling,
                         detector_size=DETECTOR_SIZES["fast"],language=language,return_scores=True)
                     if (check == lines and len(getattr(check,"regions",())) == len(lines)
                             and len(scores) == len(lines) and all((v or 0) >= .90 for v in scores)):
@@ -1402,7 +1550,7 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
                 # Only accelerate wide subtitle strips in the measured high-performance
                 # profile. Empty, ambiguous and multi-line crops get the full scan.
                 if _fast_strip(engine, smart, detector_size, crop):
-                    lines, scores = prepared or ocr_frame(engine, crop, profiling=profiling,
+                    lines, scores = prepared or infer(engine, crop, profiling=profiling,
                         detector_size=DETECTOR_SIZES["fast"], language=language, return_scores=True)
                     if (len(lines) == len(scores) == 1 and (scores[0] or 0) >= .96
                             and len(getattr(lines, "regions", ())) == 1):
@@ -1410,7 +1558,7 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
                 elif prepared is not None:
                     result = prepared
                 if result is None:
-                    result = ocr_frame(engine, crop, profiling=profiling, detector_size=detector_size,
+                    result = infer(engine, crop, profiling=profiling, detector_size=detector_size,
                                        language=language, return_scores=True)
                 if smart and detector_size in (DETECTOR_SIZES["standard"], DETECTOR_SIZES["balanced"]):
                     lines, scores = result
@@ -1418,7 +1566,13 @@ def _ordered_ocr_frames(samples, engine, workers, profiling, detector_size, lang
                     if (regions and len(regions)==len(lines)==len(scores)
                             and all(score is not None and score >= .9 for score in scores)):
                         anchor = timestamp, cv2.cvtColor(crop,cv2.COLOR_BGR2GRAY), lines
+            if retry and crop is not None and result is not None:
+                result = retry.read(crop, result, infer, profiling, detector_size, language)
             yield timestamp, kind, result
+        if retry:
+            retry.report(f"OCR · {retry.retries} lượt đọc lại · {retry.replaced} lần chọn kết quả mới")
+        if journal is not None:
+            journal.flush()
         if adaptive:
             print(f"[OCR] Adaptive: tracked={adaptive.hits}, retries={adaptive.retries}, saved={adaptive.saved_retries}")
         return
@@ -1524,8 +1678,12 @@ def _iter_ffmpeg_cropped_frames(
         cmd.extend(["-ss", f"{start_seconds:.3f}"])
     if end_seconds is not None and end_seconds > start_seconds:
         cmd.extend(["-t", f"{(float(end_seconds) - start_seconds):.3f}"])
+    budget = int(os.getenv("STUDIO_THREADS", "0"))
+    decode_threads = min(2, max(1, budget // 4)) if budget else 0
+    if budget:
+        cmd.extend(["-filter_threads", "1"])
     cmd.extend([
-        "-threads", "0",
+        "-threads", str(decode_threads),
         "-i", video_path,
         "-an", "-sn",
         "-vf", ",".join(vf_parts),
@@ -1537,7 +1695,13 @@ def _iter_ffmpeg_cropped_frames(
     frame_bytes = out_w * out_h * 3
     if OcrFrames is not None:
         try:
-            return OcrFrames(cmd, frame_bytes), out_w, out_h, frame_bytes
+            budget_bytes = int(os.getenv("STUDIO_OCR_PREFETCH_MB", "16")) * 1024**2
+            depth = min(16, max(0, budget_bytes // frame_bytes - 1))
+            try:
+                reader = OcrFrames(cmd, frame_bytes, depth)
+            except TypeError:  # Older extension with a synchronous reader.
+                reader = OcrFrames(cmd, frame_bytes)
+            return reader, out_w, out_h, frame_bytes
         except (OSError, ValueError, TypeError):
             pass
     try:
@@ -1619,6 +1783,8 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
     else:
         total_steps = max(1, int(round(duration * fps))) if duration > 0 else 300
     print(f"[OCR] Seeking {total_steps} frames at {fps} fps from video directly...")
+    ahead = None
+    output_frames = None
     try:
         remote = ocr_engine is None and os.getenv("OCR_POSTGRES") == "1"
         if remote and on_progress:
@@ -1636,6 +1802,8 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                     return session.get_providers()[0].removesuffix("ExecutionProvider")
                 det = provider(getattr(ocr_engine, "text_det", None))
                 rec = provider(getattr(ocr_engine, "text_rec", None))
+                if getattr(ocr_engine, "_studio_openvino", False) is True:
+                    det = rec = "OpenVINO CPU"
                 on_progress(0, f"RapidOCR · Phát hiện chữ: {det} · Nhận dạng chữ: {rec}", "")
 
         detector_size = None
@@ -1750,7 +1918,7 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
 
         chunks = int(kwargs.get("ocr_chunks", 1))
         limit = 1
-        if (chunks != 1 and detector_size and effective_end-start_seconds > 10
+        if (chunks != 1 and os.getenv("OCR_CASCADE") != "1" and detector_size and effective_end-start_seconds > 10
                 and getattr(ocr_engine, "_studio_cuda_detector", False) is True):
             from ocr_batch import chunk_capacity
             limit = min(chunks or 40, chunk_capacity(detector_size, fps),
@@ -1769,10 +1937,40 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                                           quality, kwargs.get("smart_ocr", False), start_seconds,
                                           limit, report, kwargs.get("is_canceled"), chunks == 0)
         else:
+            source = samples()
+            if (workers == 1 and detector_size and total_steps >= 8
+                    and getattr(ocr_engine, "_studio_cuda_detector", False) is not True
+                    and int(os.getenv("STUDIO_THREADS", "1")) >= 2
+                    and "frame_read_mode" not in kwargs):
+                # Only one thread touches the sequential gate. Overlap it with ONNX.
+                from ocr_batch import prefetch
+                ahead = prefetch(source, 1)
+                source = ahead
             output_frames = _ordered_ocr_frames(
-                samples(), ocr_engine, workers, profiling, detector_size, language, quality=quality,
-                smart=kwargs.get("smart_ocr",False), progress=on_progress)
+                source, ocr_engine, workers, profiling, detector_size, language, quality=quality,
+                smart=kwargs.get("smart_ocr",False), progress=on_progress,
+                checkpoint=kwargs.get("checkpoint"))
+        on_closed = kwargs.get("on_closed")
+        sent = 0
+        next_check = 16
         for timestamp, kind, result in output_frames:
+            # Only emit groups separated from the open subtitle by the merge gap.
+            if on_closed and len(segments) >= next_check:
+                next_check = len(segments) + 16
+                boundary = seg_start if seg_start is not None else timestamp - frame_interval
+                if boundary - segments[-1]["end"] > 0.5:
+                    closed = _drop_temporal_noise_segments(segments[sent:], language=language)
+                    on_closed(_merge_adjacent(closed))
+                    sent = len(segments)
+                elif len(segments) - sent >= 32:
+                    # Long uninterrupted dialogue: hold back the last merge group.
+                    closed = _drop_temporal_noise_segments(segments[sent:], language=language)
+                    grouped = _merge_adjacent(closed)
+                    if len(grouped) > 1:
+                        on_closed(grouped[:-1])
+                        cutoff = grouped[-1]["start"]
+                        while sent < len(segments) and segments[sent]["start"] < cutoff:
+                            sent += 1
             if kwargs.get("is_canceled") and kwargs["is_canceled"]():
                 raise InterruptedError("canceled")
             sampled_count += 1
@@ -1867,7 +2065,15 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 seg_score_count = 0
             profiling["temporal"] += time.perf_counter() - temporal_started
     finally:
-        cap.release()
+        try:
+            if hasattr(output_frames, "close"):
+                output_frames.close()
+        finally:
+            try:
+                if ahead is not None:
+                    ahead.close()
+            finally:
+                cap.release()
 
     final_temporal_started = time.perf_counter()
     if seg_start is not None and seg_text_lines:

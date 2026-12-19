@@ -15,6 +15,7 @@ from pathlib import Path
 
 import requests
 
+from ocr_quality import OCR_PACKS, ocr_pack_files, ocr_pack_ready
 from runtime_paths import app_path, bin_path, bundle_root, join_root, models_path, subprocess_hidden_kwargs, subprocess_text_kwargs
 from .speaker_diarization_service import MODEL_DIR, MODEL_NAME, MODEL_REPO, MODEL_SHA256, MODEL_URL, SpeakerDiarizationService
 try:
@@ -66,6 +67,9 @@ class ResourceDownloadService:
     # Keep this alias for the download branch, which intentionally downloads
     # the compact PP-OCRv4 pack from the CapCap resource repository.
     _OCR_REQUIRED_MODELS = _OCR_MODEL_SETS[0][1]
+    SILERO_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+    SILERO_VAD_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+
     _AUTO_DOWNLOAD_IDS = {
         "whisper:base",
         "whisper:small",
@@ -73,7 +77,9 @@ class ResourceDownloadService:
         "whisper:turbo",
         "whisper:large-v3",
         "sensevoice:model",
+        "sensevoice:vad",
         "ocr:engine",
+        *("ocr:" + key for key in OCR_PACKS),
         "cuda:whisper",
         "diarization:model",
         "speaker_identity:model",
@@ -583,10 +589,25 @@ class ResourceDownloadService:
             import sherpa_onnx  # noqa: F401
         except Exception as exc:
             issues.append(("sensevoice:runtime", f"SenseVoice runtime could not load: {exc}"))
-        silero_path = bin_path("silero_vad.onnx")
-        if not os.path.isfile(silero_path):
-            issues.append(("sensevoice:vad", f"Silero VAD model is missing: {silero_path}"))
+        if not self.silero_model_path():
+            issues.append(("sensevoice:vad", "Silero VAD model is missing or failed SHA-256 verification."))
         return issues
+
+    def silero_model_path(self) -> str | None:
+        candidates = (
+            os.path.join(self.workspace_root, "bin", "silero_vad.onnx"),
+            bin_path("silero_vad.onnx"),
+        )
+        for path in dict.fromkeys(candidates):
+            if not path:
+                continue
+            try:
+                with open(path, "rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() == self.SILERO_VAD_SHA256:
+                        return path
+            except OSError:
+                continue
+        return None
 
     def validate_ocr_runtime(self) -> list[tuple[str, str]]:
         """Verify selected OCR can start, not just that a model folder exists."""
@@ -811,6 +832,17 @@ class ResourceDownloadService:
                 "description": "Required for GPU Mode. Provides the CUDA 12.8 runtime used to accelerate supported local processing.",
             },
             {
+                "id": "sensevoice:vad",
+                "name": "Silero VAD Model (Sherpa-ONNX)",
+                "kind": "sensevoice",
+                "status": "installed" if self.is_resource_installed("sensevoice:vad") else "missing",
+                "target_dir": os.path.join(self.workspace_root, "bin"),
+                "download_url": self.SILERO_VAD_URL,
+                "expected_filename": "silero_vad.onnx",
+                "auto_download_supported": True,
+                "description": "Mô hình phát hiện đoạn có giọng nói (Voice Activity Detection) bắt buộc cho SenseVoice và cắt đoạn âm thanh.",
+            },
+            {
                 "id": "sensevoice:model",
                 "name": "SenseVoice ASR Model (Sherpa-ONNX)",
                 "kind": "sensevoice",
@@ -929,6 +961,14 @@ class ResourceDownloadService:
         )
         from services.omnivoice_resources import entries
         resources.extend(entries(self.workspace_root))
+        for key, (label, _) in OCR_PACKS.items():
+            path, _, url = next(ocr_pack_files(self.workspace_root, key))
+            resources.append(dict(
+                id="ocr:" + key, name=label, kind="ocr",
+                status="installed" if ocr_pack_ready(self.workspace_root, key) else "missing",
+                target_dir=str(path.parent), download_url=url, auto_download_supported=True,
+                description="Bộ phát hiện và nhận dạng chữ ONNX cho OCR video.",
+            ))
         return resources
 
     def is_resource_installed(self, resource_id: str) -> bool:
@@ -939,6 +979,8 @@ class ResourceDownloadService:
             return True
         if resource_id == "voice:vieneu":
             return self._is_vieneu_installed()
+        if resource_id.startswith("ocr:") and resource_id[4:] in OCR_PACKS:
+            return ocr_pack_ready(self.workspace_root, resource_id[4:])
         if resource_id == "ocr:engine":
             return self.is_ocr_ready()
         if resource_id == "cuda:whisper":
@@ -947,6 +989,8 @@ class ResourceDownloadService:
                 if os.path.exists(os.path.join(fw_dir, "cublas64_12.dll")):
                     return True
             return False
+        if resource_id == "sensevoice:vad":
+            return bool(self.silero_model_path())
         if resource_id == "sensevoice:model":
             model_dir = self._sensevoice_model_dir()
             return all(os.path.isfile(os.path.join(model_dir, name)) for name in ("model.int8.onnx", "tokens.txt"))
@@ -1121,7 +1165,7 @@ class ResourceDownloadService:
     ) -> str:
         """Download one resource atomically so interrupted files are ignored."""
         os.makedirs(os.path.dirname(destination), exist_ok=True)
-        temporary = f"{destination}.part"
+        temporary = f"{destination}.{uuid.uuid4().hex}.part"
 
         urls = self._candidate_download_urls(file_url)
         download_succeeded = False
@@ -1417,7 +1461,17 @@ class ResourceDownloadService:
                 progress_cb(100, f"Whisper {model_name} is ready.")
             return
 
+        if resource_id == "sensevoice:vad":
+            destination = os.path.join(self.workspace_root, "bin", "silero_vad.onnx")
+            self._download_file(
+                self.SILERO_VAD_URL, destination, progress_cb=progress_cb,
+                label="Downloading Silero VAD...", sha256=self.SILERO_VAD_SHA256,
+            )
+            return
+
         if resource_id == "sensevoice:model":
+            if not self.is_resource_installed("sensevoice:vad"):
+                self.download_resource("sensevoice:vad", progress_cb=progress_cb)
             zip_url = self._hf_blob_url("zipResource/sensevoice.zip")
             target_dir = os.path.join(self.workspace_root, "models", "sensevoice")
             self._download_and_extract_zip(zip_url, target_dir, progress_cb)
@@ -1442,6 +1496,10 @@ class ResourceDownloadService:
                 progress_cb(100, "SenseVoice model is ready.")
             return
 
+        if resource_id.startswith("ocr:") and resource_id[4:] in OCR_PACKS:
+            for path, digest, url in ocr_pack_files(self.workspace_root, resource_id[4:]):
+                self._download_file(url, str(path), progress_cb, path.name, sha256=digest)
+            return
         if resource_id == "ocr:engine":
             target_dir = os.path.join(self.workspace_root, "rapidocr", "models")
             os.makedirs(target_dir, exist_ok=True)

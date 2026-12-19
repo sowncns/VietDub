@@ -55,6 +55,16 @@ def cache_budget(root, limit):
     return size // MB
 
 
+def ocr_budget(available, mode=0, custom_mb=None):
+    # "available" already excludes applications and the OS working set.
+    room = max(0, available - 1536)
+    if mode == 1:
+        room = min(room, 768)
+    if mode == 4 and custom_mb is not None:
+        room = min(room, custom_mb)
+    return room
+
+
 def plan(options, available, gpu):
     mode = max(0, min(4, int(options.get("mode", 0))))
     cores = os.cpu_count() or 2
@@ -79,6 +89,11 @@ def plan(options, available, gpu):
     # can still fit in dedicated memory when GPU batching is enabled.
     if mode == 0 and 1536 <= ram < 4096 and vram is not None and vram >= 3072:
         gpu_batch = 2
+    if mode == 0 and gpu is None:
+        # Avoid overlapping OCR and ASR models on CPU-only laptops.
+        return dict(mode=mode, threads=min(threads, 6), batch=min(batch, 2),
+                    hybrid_cuda=False, parallel=False, gpu_batch=1,
+                    buffer=32 if low else 64)
     return dict(mode=mode, threads=threads, batch=batch,
                 hybrid_cuda=hybrid_cuda,
                 parallel=not low and (fast or ram >= 6144),
@@ -100,11 +115,18 @@ class Monitor:
         self.thread = threading.Thread(target=self.watch, daemon=True)
 
     def start(self):
+        self.previous_ocr_limits = {key: os.environ.get(key) for key in (
+            "STUDIO_OCR_ROOM_MB", "STUDIO_OCR_PREFETCH_MB", "STUDIO_OCR_RAM_MB", "STUDIO_OCR_VRAM_MB")}
         self.cached = cache_budget(self.root, self.limit)
         self.gpu = gpu_usage()
         available = psutil.virtual_memory().available // MB if psutil else 3072
         self.policy = plan(self.options, available, self.gpu)
         p = self.policy
+        self.ocr_room = ocr_budget(available, p["mode"], int(self.options.get("ram", 4))*1024)
+        os.environ["STUDIO_OCR_ROOM_MB"] = str(self.ocr_room)
+        os.environ["STUDIO_OCR_PREFETCH_MB"] = str(max(4, min(64, self.ocr_room // 32)))
+        if p["mode"] == 0 and available < 6144:
+            p["buffer"] = 16 if available < 3072 else 32
         if p["mode"] == 4:
             os.environ["STUDIO_OCR_RAM_MB"] = str(max(1, int(self.options.get("ram", 4))) * 1024)
             os.environ["STUDIO_OCR_VRAM_MB"] = str(max(1, int(self.options.get("vram", 4))) * 1024)
@@ -142,9 +164,11 @@ class Monitor:
                     for name in self.active:
                         self.stages[name] = max(self.stages.get(name, 0), ram)
                 free = psutil.virtual_memory().available // MB
+                os.environ["STUDIO_OCR_ROOM_MB"] = str(min(self.ocr_room, max(0, free - 1536),
+                    max(0, self.ocr_room - ram) if self.policy["mode"] == 4 else self.ocr_room))
                 if free < 1536 or (self.policy["mode"] == 4 and ram >= int(self.options.get("ram", 4))*1024):
                     os.environ["STUDIO_BATCH"] = "1"
-                    os.environ["STUDIO_BUFFER_MB"] = "32"
+                    os.environ["STUDIO_BUFFER_MB"] = str(min(32, self.policy["buffer"]))
                 if tick and tick % 2 == 0 and self.gpu:
                     self.gpu = gpu_usage()
                 gpu = ""
@@ -161,6 +185,11 @@ class Monitor:
     def finish(self):
         self.stop.set()
         self.thread.join(timeout=2)
+        for key, value in self.previous_ocr_limits.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         # Include short-lived worker allocations between periodic samples.
         with suppress(OSError, ImportError, AttributeError):
             if sys.platform == "win32" and psutil:

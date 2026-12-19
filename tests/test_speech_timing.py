@@ -31,15 +31,18 @@ def test_partial_words_do_not_move_a_cue_past_untimed_text():
     assert SpeechTiming("").align([cue]) == [cue]
 
 
-def test_vad_only_adjusts_cues_with_one_clear_region_and_reuses_detection():
+def test_vad_only_adjusts_cues_with_one_clear_region_and_reuses_detection(tmp_path):
     import numpy as np
+    import soundfile as sf
+
+    path = tmp_path / 'speech.wav'
+    sf.write(path, np.zeros(16000, dtype='float32'), 16000)
 
     one_region = {"start": 2.0, "end": 9.0, "text": "Hello"}
     two_regions = {"start": 2.0, "end": 16.0, "text": "Hello again"}
     region_list = [{"start": 5.0, "end": 8.0}, {"start": 12.0, "end": 14.0}]
-    with patch("soundfile.read", return_value=(np.zeros((8, 1)), 16000)), \
-            patch("vad_processor.get_speech_segments", return_value=region_list) as vad:
-        timing = SpeechTiming("speech.wav")
+    with patch("vad_processor.get_speech_segments", return_value=region_list) as vad:
+        timing = SpeechTiming(path)
         [aligned] = timing.align([one_region])
         assert timing.align([two_regions]) == [two_regions]
     vad.assert_called_once()
